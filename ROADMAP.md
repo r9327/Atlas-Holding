@@ -8,6 +8,8 @@
 
 **HUB-06 :** routage IA et orchestration validés Ubuntu/Windows (runs 46898470252 et 46899618490). **HUB-07 :** contrat de CI générique Git v3 et reçu lié au digest implémentés, qualification ciblée du nouveau candidat à exécuter. Pas de certification réelle non-Atlas.
 
+**HUB-02 :** amendement local transactionnel, historique préservé et contrôle des versions concurrentes ; **HUB-07 :** contrôle de provenance run/job/check des workflows distincts épinglés. Qualification ciblée à exécuter.
+
 ### Registre actif et frontières
 
 | Propriétaire | Rôle | Dépendances et sortie |

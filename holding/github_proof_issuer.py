@@ -122,9 +122,10 @@ class GitHubProofIssuer:
         artifact_name = f"{prefix}-{pr_number}-{expected_sha[:20]}.json"
         if any(len(name) > 120 for name in (receipt_name, artifact_name)):
             raise GitHubEvidenceError("Unexpected evidence filename")
+        check_trace = ({"independent_check_ids": list(full.independent_check_ids)} if contract else {})
         artifact = _json_bytes({
             "schema": 2 if identity else 1, "source": "github_api", "repo": full.repository,
-            **identity,
+            **identity, **check_trace,
             "pr": full.pr_number, "candidate_sha": full.candidate_sha,
             "run_id": full.run_id, "job_id": full.job_id,
             "verdict": "PASS_FULL_AUTHENTICATED",

@@ -151,16 +151,18 @@ le pacing, la reprise et les services distants.
 ## HUB-07 — certification Git générique épinglée
 
 Le profil Git v3 ajoute un contrat opérateur `certification` : workflow
-GitHub Actions, job FULL, étapes obligatoires, checks distincts et blobs
+GitHub Actions, job FULL, étapes obligatoires, mapping checks → workflows distincts et blobs
 Git SHA-1 épinglés du workflow et des sources de contrôle. Le contrat
 fait partie du digest du profil et du reçu signé. Le vérificateur
 existant contrôle la branche mission, le HEAD exact, les blobs sur main
-et candidat, le dernier run, les étapes et checks non-skipped. Aucun
+et candidat, le dernier run, les étapes et checks non-skipped. Chaque check
+est relié par ses identifiants API à un job/run du workflow épinglé, pas à
+son seul nom. Aucun
 changement des contrats Atlas Doctor ni des digests v1/v2. Pas de
 nouvelle autorité de merge, ni de déclaration de CI depuis un LLM.
 Les tests utilisent une API simulée ; la qualification d'un vrai dépôt
-tiers, le contrôle du périmètre transitif des scripts épinglés et de la
-provenance des checks, les ACL et l'intégration opérateur restent requis.
+tiers, le contrôle du périmètre transitif des scripts épinglés, les ACL
+et l'intégration opérateur restent requis.
 
 ## Tests
 - Profil valide Atlas ; profil simple Python fictif indépendant avec tests/build ; profil malformé refusé.

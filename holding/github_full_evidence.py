@@ -131,6 +131,7 @@ class FullEvidence:
     status: str = "FULL_VERIFIED_BY_GITHUB"
     head_branch: str | None = None
     contract_digest: str | None = None
+    independent_check_ids: tuple[int, ...] = ()
 
 
 def _check_contract(repo: str, contract: GitCertificationContract | None) -> None:
@@ -151,6 +152,7 @@ def validate_full_evidence(
     pull: dict[str, Any], run: dict[str, Any], jobs: list[dict[str, Any]],
     checks: list[dict[str, Any]], protected: dict[str, tuple[str, str]],
     now: datetime, contract: GitCertificationContract | None = None,
+    check_provenance: dict[str, tuple[dict, dict]] | None = None,
 ) -> FullEvidence:
     """Reject spoofed, stale, partial, skipped or cross-SHA evidence."""
     if (not _REPO.fullmatch(repo) or type(pr_number) is not int or pr_number < 1
@@ -216,7 +218,10 @@ def validate_full_evidence(
                 or matching[0].get("conclusion") != "success"):
             raise GitHubEvidenceError("Required FULL step missing, failed or skipped")
     if contract is not None:
-        for name in contract.required_checks:
+        if not isinstance(check_provenance, dict) or set(check_provenance) != dict(contract.required_checks).keys():
+            raise GitHubEvidenceError("Independent check workflow provenance required")
+        check_ids = []
+        for name, check_workflow in contract.required_checks:
             matching = [c for c in checks if isinstance(c, dict) and c.get("name") == name]
             if len(matching) != 1:
                 raise GitHubEvidenceError("Missing or ambiguous independent required check")
@@ -226,8 +231,31 @@ def validate_full_evidence(
                     or check["app"].get("slug") != "github-actions"):
                 raise GitHubEvidenceError("Independent required check failed")
             _check_datetime(check.get("completed_at"), now)
+            check_id = check.get("id")
+            check_run, check_job = check_provenance[name]
+            check_run_id, check_job_id = check_run.get("id"), check_job.get("id")
+            if (type(check_id) is not int or check_id < 1
+                    or type(check_run_id) is not int or check_run_id < 1 or check_run_id == run_id
+                    or type(check_job_id) is not int or check_job_id < 1 or check_job_id == job_id
+                    or check.get("details_url") != f"https://github.com/{repo}/actions/runs/{check_run_id}/job/{check_job_id}"
+                    or check_job.get("check_run_url") != f"https://api.github.com/repos/{repo}/check-runs/{check_id}"
+                    or check_run.get("head_sha") != sha or check_run.get("head_branch") != head["ref"]
+                    or check_run.get("event") not in ("pull_request", "workflow_dispatch")
+                    or check_run.get("path") not in (check_workflow, check_workflow + "@refs/heads/" + head["ref"])
+                    or check_run.get("status") != "completed" or check_run.get("conclusion") != "success"
+                    or not isinstance(check_run.get("repository"), dict)
+                    or check_run["repository"].get("full_name") != repo
+                    or check_job.get("run_id") != check_run_id or check_job.get("head_sha") != sha
+                    or check_job.get("name") != name
+                    or check_job.get("status") != "completed" or check_job.get("conclusion") != "success"
+                    or type(check_run.get("run_attempt")) is not int or check_run["run_attempt"] < 1
+                    or check_job.get("run_attempt") != check_run["run_attempt"]):
+                raise GitHubEvidenceError("Independent check origin differs from pinned workflow")
+            _check_datetime(check_run.get("created_at"), now)
+            _check_datetime(check_run.get("updated_at"), now)
+            check_ids.append(check_id)
         return FullEvidence(repo, pr_number, sha, run_id, job_id, head_branch=head["ref"],
-                            contract_digest=contract.digest)
+                            contract_digest=contract.digest, independent_check_ids=tuple(check_ids))
     # Safe Validation is a separate mandatory check, not equivalent to FULL.
     safe = [c for c in checks if isinstance(c, dict) and
             c.get("name") == "Public PR / Safe Validation" and
@@ -295,6 +323,22 @@ def observe_full_pr(client: GitHubEvidenceClient, pr_number: int, *,
             raise GitHubEvidenceError("Incomplete FULL job inventory")
         if contract is not None and jobs["total_count"] != len(jobs["jobs"]):
             raise GitHubEvidenceError("Incomplete generic certification jobs")
+        provenance = None
+        if contract is not None:
+            provenance = {}
+            for name, _ in contract.required_checks:
+                matches = [c for c in checks["check_runs"] if isinstance(c, dict) and c.get("name") == name]
+                if len(matches) != 1:
+                    raise GitHubEvidenceError("Missing or ambiguous independent required check")
+                url = matches[0].get("details_url")
+                match = re.fullmatch(r"https://github\.com/" + re.escape(client.repo) +
+                                     r"/actions/runs/([1-9][0-9]*)/job/([1-9][0-9]*)", url) if isinstance(url, str) else None
+                if match is None:
+                    raise GitHubEvidenceError("Untrusted independent check details URL")
+                # Only construct API routes from validated numeric identifiers.
+                check_run = client.get("actions/runs/" + match[1])
+                check_job = client.get("actions/jobs/" + match[2])
+                provenance[name] = (check_run, check_job)
         try:
             # The head may advance while jobs, checks and protected blobs are
             # fetched. Re-read the PR and validate the complete record against
@@ -303,7 +347,8 @@ def observe_full_pr(client: GitHubEvidenceClient, pr_number: int, *,
             return validate_full_evidence(
                 repo=client.repo, pr_number=pr_number, sha=sha,
                 pull=current_pull, run=run, jobs=jobs["jobs"],
-                checks=checks["check_runs"], protected=protected, now=now, contract=contract)
+                checks=checks["check_runs"], protected=protected, now=now, contract=contract,
+                check_provenance=provenance)
         except GitHubEvidenceError:
             continue
     raise GitHubEvidenceError("No fresh exact-HEAD FULL and Safe Validation evidence")

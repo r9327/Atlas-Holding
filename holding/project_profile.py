@@ -69,7 +69,7 @@ class GitCertificationContract:
     workflow: str
     job: str
     required_steps: tuple[str, ...]
-    required_checks: tuple[str, ...]
+    required_checks: tuple[tuple[str, str], ...]
     protected_blobs: tuple[tuple[str, str], ...]
 
     @classmethod
@@ -95,11 +95,16 @@ class GitCertificationContract:
         if not valid_name(job):
             raise InvalidProjectProfile("invalid certification job")
         steps = names("required_steps", 2)
-        checks = names("required_checks", 1)
-        if job in checks:
-            raise InvalidProjectProfile("separate certification check required")
+        checks = raw["required_checks"]
+        if (not isinstance(checks, dict) or not 1 <= len(checks) <= 16
+                or any(not valid_name(name) or name == job or not isinstance(path, str)
+                       or path == workflow or not re.fullmatch(r"\.github/workflows/[A-Za-z0-9_-]+\.ya?ml", path)
+                       for name, path in checks.items())):
+            raise InvalidProjectProfile("separate pinned certification check workflow required")
         blobs = raw["protected_blobs"]
-        if not isinstance(blobs, dict) or not 2 <= len(blobs) <= 16 or workflow not in blobs:
+        if (not isinstance(blobs, dict) or not 3 <= len(blobs) <= 16 or workflow not in blobs
+                or not set(checks.values()) <= set(blobs)
+                or not any(not path.startswith(".github/workflows/") for path in blobs)):
             raise InvalidProjectProfile("workflow and gate source pins required")
         for path, digest in blobs.items():
             if (not isinstance(path, str) or len(path) > 200
@@ -107,12 +112,12 @@ class GitCertificationContract:
                     or any(part in (".", "..") for part in path.split("/"))
                     or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{40}", digest)):
                 raise InvalidProjectProfile("invalid protected Git blob")
-        return cls(workflow, job, steps, checks, tuple(sorted(blobs.items())))
+        return cls(workflow, job, steps, tuple(sorted(checks.items())), tuple(sorted(blobs.items())))
 
     def canonical_dict(self) -> dict[str, object]:
         return {"workflow": self.workflow, "job": self.job,
                 "required_steps": list(self.required_steps),
-                "required_checks": list(self.required_checks),
+                "required_checks": dict(self.required_checks),
                 "protected_blobs": dict(self.protected_blobs)}
 
     @property

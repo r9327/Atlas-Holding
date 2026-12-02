@@ -99,9 +99,10 @@ class GenericCertificationTests(unittest.TestCase):
                         "workflow": ".github/workflows/full.yml",
                         "job": "Full validation",
                         "required_steps": ["Checkout exact SHA", "Run trusted gate"],
-                        "required_checks": ["Policy validation"],
+                        "required_checks": {"Policy validation": ".github/workflows/policy.yml"},
                         "protected_blobs": {".github/workflows/full.yml": "1" * 40,
-                                            "tools/gate.py": "2" * 40},
+                                            "tools/gate.py": "2" * 40,
+                                            ".github/workflows/policy.yml": "3" * 40},
                     }}
         self.profile = ProjectProfile.parse(self.raw)
         self.sha = "a" * 40
@@ -120,9 +121,15 @@ class GenericCertificationTests(unittest.TestCase):
                       "status": "completed", "conclusion": "success",
                       "steps": [{"name": name, "status": "completed", "conclusion": "success"}
                                 for name in self.profile.certification.required_steps]}]
-        self.checks = [{"name": "Policy validation", "head_sha": self.sha, "status": "completed",
+        self.checks = [{"id": 20, "name": "Policy validation", "head_sha": self.sha, "status": "completed",
                         "conclusion": "success", "app": {"slug": "github-actions"},
+                        "details_url": f"https://github.com/{repo}/actions/runs/21/job/22",
                         "completed_at": self.stamp}]
+        self.check_run = {**self.run, "id": 21, "run_attempt": 1,
+                          "path": ".github/workflows/policy.yml"}
+        self.check_job = {**self.jobs[0], "id": 22, "run_id": 21, "run_attempt": 1,
+                          "name": "Policy validation",
+                          "check_run_url": f"https://api.github.com/repos/{repo}/check-runs/20"}
         self.pins = dict(self.profile.certification.protected_blobs)
 
     def test_roundtrip_and_atlas_cannot_downgrade(self):
@@ -160,6 +167,10 @@ class GenericCertificationTests(unittest.TestCase):
                     return {"total_count": len(rows), "workflow_runs": rows}
                 if route.startswith("commits/"):
                     return {"total_count": len(case.checks), "check_runs": case.checks}
+                if route == "actions/runs/21":
+                    return case.check_run
+                if route == "actions/jobs/22":
+                    return case.check_job
                 if route.startswith("actions/runs/8/jobs?"):
                     return {"total_count": len(case.jobs), "jobs": case.jobs}
                 raise AssertionError(route)
@@ -199,6 +210,10 @@ class GenericCertificationTests(unittest.TestCase):
             observe(self.client())
         self.jobs[0]["steps"][1]["conclusion"] = "success"
         self.checks.append(dict(self.checks[0]))
+        with self.assertRaises(GitHubEvidenceError):
+            observe(self.client())
+        self.checks.pop()
+        self.check_run["path"] = ".github/workflows/forged.yml"
         with self.assertRaises(GitHubEvidenceError):
             observe(self.client())
 

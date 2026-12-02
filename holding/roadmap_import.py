@@ -123,7 +123,7 @@ def _parse_missions(doc: dict[str, Any], *,
 
 def parse_scoped_roadmap(store: StateStore, raw: str, *, incremental: bool = False):
     """Single exact project boundary for initial import and safe amendments."""
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or len(raw) > MAX_ROADMAP_BYTES:
         raise StoreError("Roadmap must be text and <= 2 MiB")
     try:
         if len(raw.encode("utf-8")) > MAX_ROADMAP_BYTES:
