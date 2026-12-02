@@ -143,6 +143,29 @@ Parallélisme intelligent : baselines et garde-fous #63 dès le socle, préfligh
 
 Gates : chaque lot conserve ses critères, preuves, sécurité et propriétaires. PR Draft pendant développement ; tests ciblés au fil des travaux, certification finale du candidat complet à son SHA, jamais de PASS transféré. Ne pas supprimer un lot, une exigence ni un gate pour respecter l'ordre.
 
+### Dispatch des lots — parallélisme sûr (02/12/2026)
+
+Entrées de travail, pas états de livraison. Avant reprise, vérifier HEAD, critères et preuves du propriétaire ; ne pas recommencer un lot déjà prouvé. Commencer les tâches indépendantes, différer uniquement les tâches dont une entrée est réellement absente.
+
+| PR / lots | Travaux anticipables et parallèles | Dépendances de clôture |
+|---|---|---|
+| #67 AIR-001…008 | A inventaire/baseline immédiatement ; B après A ; C/D après contrat B, fichiers distincts ; corpus A/B préparé tôt. | E après C/D intégrés et vrais fournisseurs ; indépendant du VPS, UI, Doctor universel. |
+| #65 HUB-01/02 | Reprendre le candidat réel ; tests isolation/migration et mission/replanification sur fixtures séparées ; HUB-01d coordonné #67. | Cutover après sauvegarde, contrats et preuves d'isolation ; un writer par stockage/cible. |
+| #65 HUB-06/07 | 06a/b routage/équité et 07a/b contrats/preuves sur interfaces stabilisées ; 07c/d services et corpus hors Git sur espaces indépendants. | 06c/d/07e après capacités réellement prêtes, droits et interfaces ; aucun blocage global sur OSS facultatif. |
+| #60 OS-L01…08 | L01 préflight/baseline ; L02/L03/L05/L06/L07 après entrées L01 disponibles ; corpus L04 et étude L08 préparables tôt. | L04 preuves outils/baselines ; L08 décision sur L01/04 ; licences, grants, OS et worker par outil. |
+| #61 A–E | Reprendre A/C existants ; fixtures matériel, tests négatifs et plan B sans installation ; préparer benchmark D. | C après A qualifié, B installation autorisée, D après contrat sélection #65 et vrai modèle ; UI complète après gate 7, E après intégration/Windows. |
+| #63 A–F | A baseline tôt ; B cache/LLM/MCP, C SQLite/runtime, D mesure, E garde-fous sur fichiers/owners disjoints ; réutiliser mesures #67/#69. | Ne pas refaire #67 contexte, #65 orchestration, #60 instrumentation générique ; mesures des surfaces futures après livraison, F après preuves A/B. |
+| #69 DOCU-001…009 | 001 tôt ; 002 après inventaire ; 005 étude lacunes et corpus anticipables ; 003/004/006 par interfaces distinctes après 002 ; préparation 008 et scénarios ADV tôt. | 007 parité après intégration ; 009 bascule après preuves et rollback ; transition App distincte. |
+| #65 HUB-04/05 | Schémas, menace, fixtures et tests négatifs préparables tôt, sans déploiement. | Transport après qualification locale HUB-06/07 ; worker après contrat 04, vrais leases/droits ; autorisation VPS séparée. |
+| #65 HUB-03/08 | Préparer critères UX, accessibilité, fixtures et matrice de recette. | UI complète après gate 7 ; HUB-08 après services/transport/UI applicables, vrais environnements. |
+| #9 REL-U01…05 | U01 audit provenance/pins, diagnostic Doctor existant, préparer scénarios U02/03/04 et fixtures Windows. | Composition après composants qualifiés ; U02 installation, U03 parcours réel, U04 mesures/rollback, U05 clôture ; release dernière. |
+
+**Interfaces partagées — contrôle des diffs des sept PR :**
+- `holding/recovery.py` : #65 remplace le parcours global par `store.mission(mission_id)`, #9 refuse le replay si HEAD propre mais non journalisé. Hunks distincts, conserver les deux ; #65 propriétaire de recovery, #9 du correctif de sûreté et essais installés. Tester CREATE, HEAD divergent, commit vérifié, lease au SHA combiné.
+- `tests/test_inventory.py` : #60 ajoute NativeSemgrepAdapterTests/WorkerToolPreflightTests, #63 teste les sorties bornées du runner/probe. Hunks distincts ; conserver les deux, exécuter module combiné et contrats des consommateurs. #60 possède les outils, #63 les processus bornés.
+- Aucun autre chemin commun observé dans les comparaisons disponibles. Cela ne prouve pas l'absence de collision fonctionnelle future. Avant chaque lot, déclarer chemins et interfaces, vérifier branches actives et base, sérialiser écritures partagées, réconcilier sans écraser les protections. Réutiliser les runners et preuves compatibles, certification finale au SHA complet ; aucune CI lourde supplémentaire uniquement pour ce tableau.
+- Interfaces sensibles : #65 (état, ACL, contrats, sélection et proofs), #60 (outillage/registre), #61 (advisor), #63 (mesures/processus), #67 (contexte/règles de démarrage), #69 (décision qualité et parité), #9 (composition/installation). Une dépendance manquante bloque seulement le consommateur ; stabiliser les contrats via mécanisme de sous-PR existant si indispensable, pas de nouvelle branche/PR automatique ni de cycle de fusion.
+
 ## V0 — historique et exigences de base conservées
 
 Les sections V0 suivantes décrivent le parcours initial et les critères historiques, **pas l'état courant des PR ni une obligation de limiter Holding à Dof-Atlas**. En cas de divergence de périmètre, la direction active et les lots ci-dessus gouvernent la planification, sans abaisser les exigences de sécurité, autonomie, offline ou preuve native. Les nouvelles règles doivent être implémentées et vérifiées, pas déduites d'une mise à jour documentaire.
