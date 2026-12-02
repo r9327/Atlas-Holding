@@ -60,6 +60,32 @@ class ProofIssueTests(unittest.TestCase):
         data = json.loads(artifact)
         self.assertEqual((data["run_id"], data["job_id"]), (77, 88))
 
+    def test_scoped_receipt_binds_verified_branch_and_profile(self):
+        from holding.project_profile import ProjectProfile
+        from holding.proofs import ProofVerifier, ProofError, receipt_name
+        from dataclasses import replace
+        profile = ProjectProfile.parse({
+            "schema": "project-profile/v1", "name": "project-one",
+            "repository": REPO, "branch": "feat/candidate", "checkout_dir": "one",
+            "commands": {"test": ["python", "-m", "unittest"]}, "adapters": []})
+        signer = GitHubProofIssuer(self.client, KEY, self.root,
+                                   isolation_check=lambda: True, project=profile)
+        with self.assertRaisesRegex(GitHubEvidenceError, "branch differs"):
+            self.issue(signer)
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.full = replace(self.full, head_branch=profile.mission_branch("atlas-step"))
+        issued = self.issue(signer)
+        self.assertEqual(issued.receipt, receipt_name("atlas-step", SHA, project=profile))
+        verifier = ProofVerifier(self.root, KEY)
+        self.assertEqual(verifier.verify(issued.receipt, mission_id="atlas-step",
+                                         sha=SHA, project=profile).verdict, "PASS")
+        with self.assertRaises(ProofError):
+            verifier.verify(issued.receipt, mission_id="atlas-step", sha=SHA)
+        with self.assertRaisesRegex(ProofError, "another project or branch"):
+            verifier.verify(issued.receipt, mission_id="atlas-step", sha=SHA,
+                            project=replace(profile, name="project-two"))
+        self.assertEqual(self.issue(signer), issued)
+
     def test_same_shas_reuse_immutable_evidence(self):
         signer = self.issuer()
         previous = self.issue(signer)

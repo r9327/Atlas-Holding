@@ -48,13 +48,10 @@ class GitWorktrees:
                     or self.root != _project_scope.checkout
                     or self.workspace != _project_scope.workspace):
                 raise GitSafetyError("Git checkout differs from project scope")
-            prefix = f"{profile.branch}/p-{profile.name}"
-            if (len(prefix) + 81 > 200 or prefix.startswith("refs/")
-                    or prefix.split("/")[0].lower() in _PROTECTED
-                    or any(part.startswith(".") or part.endswith(".lock")
-                           for part in prefix.split("/"))):
-                raise GitSafetyError("Unsafe project Git branch namespace")
-            self._branch_prefix = prefix
+            try:
+                self._branch_prefix = profile.mission_branch_prefix()
+            except ValueError as exc:
+                raise GitSafetyError(str(exc)) from exc
         # Freeze the executable path at supervisor initialization: a later
         # untrusted PATH change must never swap Git for an arbitrary program.
         candidate = git_executable if git_executable is not None else shutil.which('git')
@@ -202,8 +199,11 @@ class GitWorktrees:
     def _branch(self, mission_id: str) -> str:
         if not _ID.fullmatch(mission_id):
             raise GitSafetyError('Unsafe mission name')
-        if self.project_scope is not None and (mission_id.endswith((".", ".lock")) or ".." in mission_id):
-            raise GitSafetyError("Unsafe scoped mission branch")
+        if self.project_scope is not None:
+            try:
+                return self.project_scope.profile.mission_branch(mission_id)
+            except ValueError as exc:
+                raise GitSafetyError(str(exc)) from exc
         return f'{self._branch_prefix}/{mission_id}'
 
     def create(self, mission_id: str, *, base: str = 'main') -> Worktree:

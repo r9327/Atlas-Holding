@@ -7,25 +7,8 @@ verdicts, holds Git credentials, or signs its own evidence.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
-import re
-
-from .proofs import ProofError, ProofVerifier
+from .proofs import ProofError, ProofVerifier, receipt_name
 from .state_store import StateStore, StoreError
-
-_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
-_SHA = re.compile(r"^[a-f0-9]{40}$")
-
-
-def receipt_name(mission_id: str, candidate_sha: str) -> str:
-    """Stable, traversal-safe routing; receipt contents remain HMAC-authoritative."""
-    if not isinstance(mission_id, str) or not _ID.fullmatch(mission_id):
-        raise ValueError("Invalid QA mission identifier")
-    if not isinstance(candidate_sha, str) or not _SHA.fullmatch(candidate_sha):
-        raise ValueError("QA receipt requires an exact lowercase Git SHA")
-    identity = hashlib.sha256(mission_id.encode("utf-8")).hexdigest()[:20]
-    return f"qa-{identity}-{candidate_sha}.json"
-
 
 @dataclass(frozen=True)
 class InboxResult:
@@ -71,9 +54,11 @@ class QaInbox:
             return InboxResult(0, 0, 0, 0, 0)
         self._after_id = rows[-1]["id"]
         passed = failed = rejected = missing = 0
+        scope = self.store.project_scope
+        project = scope.profile if scope is not None else None
         for row in rows:
             try:
-                filename = receipt_name(row["id"], row["candidate_sha"])
+                filename = receipt_name(row["id"], row["candidate_sha"], project=project)
             except ValueError:
                 rejected += 1
                 continue

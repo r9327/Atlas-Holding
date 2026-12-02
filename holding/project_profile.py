@@ -111,6 +111,25 @@ class ProjectProfile:
             adapters=tuple(sorted(adapters)),
         )
 
+    def mission_branch_prefix(self) -> str:
+        """One namespace for the local Git adapter and independent evidence."""
+        if self.repository is None or self.branch is None:
+            raise InvalidProjectProfile("Git project profile required")
+        prefix = f"{self.branch}/p-{self.name}"
+        if (len(prefix) + 81 > 200 or prefix.startswith("refs/")
+                or prefix.split("/")[0].lower() in {"main", "master"}
+                or any(part.startswith(".") or part.endswith(".lock")
+                       for part in prefix.split("/"))):
+            raise InvalidProjectProfile("Unsafe project Git branch namespace")
+        return prefix
+
+    def mission_branch(self, mission_id: str) -> str:
+        if (not isinstance(mission_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", mission_id)
+                or mission_id.endswith((".", ".lock")) or ".." in mission_id):
+            raise InvalidProjectProfile("Unsafe scoped mission branch")
+        return f"{self.mission_branch_prefix()}/{mission_id}"
+
     def canonical_dict(self) -> dict[str, object]:
         if self.kind == "local":
             return {"schema": LOCAL_SCHEMA, "kind": "local", "name": self.name,

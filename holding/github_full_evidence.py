@@ -127,6 +127,7 @@ class FullEvidence:
     run_id: int
     job_id: int
     status: str = "FULL_VERIFIED_BY_GITHUB"
+    head_branch: str | None = None
 
 
 def validate_full_evidence(
@@ -203,7 +204,7 @@ def validate_full_evidence(
     if len(safe) != 1:
         raise GitHubEvidenceError("No unique successful Public PR / Safe Validation")
     _check_datetime(safe[0].get("completed_at"), now)
-    return FullEvidence(repo, pr_number, sha, run_id, job_id)
+    return FullEvidence(repo, pr_number, sha, run_id, job_id, head_branch=head["ref"])
 
 
 def observe_full_pr(client: GitHubEvidenceClient, pr_number: int, *,

@@ -495,6 +495,24 @@ class ScopedCodeRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(ProofError, "Project-bound signed evidence"):
                 verifier.apply(store, "receipt.json", mission_id="same-id")
             self.assertEqual(store.mission("same-id").state, "QA_PENDING")
+            from holding.github_full_evidence import FullEvidence
+            from holding.github_proof_issuer import GitHubProofIssuer
+            from holding.qa_inbox import QaInbox
+            from types import SimpleNamespace
+            from unittest.mock import patch
+            profile = settings.project_scope.profile
+            signer = GitHubProofIssuer(SimpleNamespace(repo=profile.repository), key, evidence,
+                                       isolation_check=lambda: True, project=profile)
+            with patch("holding.github_proof_issuer.observe_full_pr",
+                       return_value=FullEvidence(profile.repository, 1, candidate, 2, 3,
+                                                head_branch=profile.mission_branch("same-id"))):
+                issued = signer.issue(mission_id="same-id", pr_number=1, expected_sha=candidate)
+            self.assertEqual(QaInbox(store, verifier).poll().passed, 1)
+            self.assertEqual(store.mission("same-id").state, "DONE")
+            self.assertEqual(store.mission("same-id").evidence_sha, candidate)
+            other = self.settings[1].project_scope.profile
+            with self.assertRaisesRegex(ProofError, "another project or branch"):
+                verifier.verify(issued.receipt, mission_id="same-id", sha=candidate, project=other)
 
     def test_suspended_scoped_service_does_not_probe_worker(self):
         from unittest.mock import patch
