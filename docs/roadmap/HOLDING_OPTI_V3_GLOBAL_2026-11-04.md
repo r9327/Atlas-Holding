@@ -13,6 +13,10 @@ Optimiser le runtime Windows local **Python, PySide6, SQLite, Ollama, MCP, Git, 
 
 À relire avant développement : `AGENTS.md`, `AI_ENTRYPOINT.md`, `ZERO_TRUST_RULES.md`, `docs/HOLDING_CERTIFICATION.md`, `docs/TOOLCHAIN.md`, `docs/LOCAL_MCP.md`, `docs/ARCHITECTURE_REGRESSION_GATE.md`, `docs/QUALITY_RELEASE_GATES.md`, `docs/WINDOWS_LIVE_ACCEPTANCE.md`. Appliquer `tools.ai_policy_check` pour IA/plugin et `tools.architecture_guard` pour refactor Holding ; appliquer Graphify/Doctor exact-SHA dans les dépôts cibles concernés. Distinction absolue entre code, tests, CI, vrais essais Windows et release.
 
+## Extension de périmètre — architecture universelle (#64, 02/12/2026)
+
+La classification APPLIED/PARTIAL/ABSENT/N/A ci-dessous décrit le runtime Windows audité en novembre ; elle reste historique, pas un verdict sur la future interface web. Les 47 IDs HOPT-001…047 et leurs exigences ne sont ni remplacés ni diminués. Le serveur, la PWA et le worker distant doivent bénéficier des mêmes garde-fous, selon leur impact réel. #64 possède le protocole, les contrats d'identité/autorité et les services ; #63 possède l'optimisation, les mesures et la prévention des régressions. Appliquer les protections utiles dès HUB-01/02 ; terminer les comparaisons A/B après stabilisation des nouveaux parcours. Ne pas bloquer le premier MVP par des optimisations hypothétiques.
+
 ## Audit des 31 règles
 
 Les statuts sont **issus d'un contrôle statique de sources**, pas d'un test natif. Chaque ligne HOPT-001…031 devra disposer d'un état confirmé, de fichiers, tests, coût utilisateur, benchmark avant/après ou `NOT_APPLICABLE` motivé.
@@ -60,6 +64,13 @@ Les statuts sont **issus d'un contrôle statique de sources**, pas d'un test nat
 - **14 sans objet au sens web** ; examiner uniquement leurs équivalents natifs.
 - Le code vérifié utilise `stream:false` pour `/api/chat` avec patch JSON complet. Le streaming ne doit pas provoquer d'écriture de patch incomplet.
 - `StateStore.__init__` exécute `PRAGMA integrity_check` à l'ouverture ; `claim_next` et le snapshot UI balaient des missions/preuves : **hypothèses de profilage**, pas bugs confirmés.
+
+## Requalification des 31 règles par environnement
+
+- HOPT-001/004/005/014/023/026 : interface mobile réactive, pagination/cursors stables, état serveur faisant autorité ; statut optimiste seulement provisoire et réconcilié, jamais DONE avant preuve. HOPT-002/015/029 : images/polices adaptées seulement si présentes, pas de ressource tierce obligatoire.
+- HOPT-003/009/012/013/027 : éviter requêtes répétées, ETag/cache scoped sans fuite inter-projet, compression mesurée, timeouts et reconnexion, flux d'événements borné ; envoi d'ordre idempotent et reprise du suivi. Le flux partiel n'applique ni patch ni résultat non validé.
+- HOPT-006/010/019/020/025/028 : réévaluer CDN, cache partagé, placement données, rendu initial, pool DB, répartition de charge selon la topologie VPS/PC réelle. SQLite et un seul serveur restent des choix possibles ; aucun Redis/CDN/SSR/microservice/cluster imposé sans mesure. Pas de second écrivain ni de scheduler métier concurrent.
+- HOPT-007/008/011/016/017/018/021/022/024/030/031 : mesurer aussi serveur et worker séparément, nombre de requêtes/latence, contention, dépendances web, chargement différé, lecture parallèle bornée, tracing et mobiles/réseaux lents. Conserver les preuves Windows locales existantes et requalifier chaque N/A avec justification par surface.
 
 ## Optimisations supplémentaires — HOPT-032 à HOPT-047 (issues #62)
 
@@ -126,6 +137,19 @@ Ces projets ne sont **pas** implicitement autorisés à installer, modifier une 
 **D — Observabilité et qualification** : traçabilité locale per-mission/agent/tool/model, benchmark vrai matériel sans exports secrets.  
 **E — Avenir** : contrats canoniques, tests de garde conditionnels, règles performance anti-régression utiles à **toutes futures PR**.  
 **F — fin** : tests ciblés pendant Draft, diff + revue logique commit par commit puis globale, `Holding Certification / Required` exact SHA une fois Ready ; essai natif Windows distinct.
+
+## Compléments de réception des lots A–F — serveur, mobile et longues missions
+
+| Lot | Critères ajoutés aux IDs existants |
+|---|---|
+| A | Inventaire par surface PC/VPS/PWA et service, baseline reproductible : latence d'acceptation d'ordre, temps avant première action utile, temps de setup/dev/tests/attente, succès et interventions. Aucun score auto-déclaré. |
+| B | HOPT-032/033/034/036/043/044 : contexte par projet borné, checkpoints compacts avec sources et prochaine action, résultats d'outils paginés, cache isolé et invalidé selon preuve, appels regroupés. Test de saturation réelle, changement de modèle sûr et poursuite de lots sans GO. |
+| C | HOPT-035/036/037/038 : contention et files bornées, concurrence multi-projet, quotas CPU/RAM/VRAM/disque, un writer par cible, GPU local et redémarrage. Vérifier les leases/fencing/idempotence implémentés par #64 sans recréer de logique métier. Mesurer aussi mémoire et charge VPS séparément ; définir budgets web/VPS après baseline, conserver 250/350/400 Mio Windows hors inférence. |
+| D | HOPT-039/041/042/045 : traces corrélées projet/mission/worker/attempt, secrets expurgés, p50/p95/p99 et coût complet. Tests de plusieurs heures, téléphone verrouillé, crash worker, réseau intermittent, reprise et lots indépendants ; comparer productivité vérifiée sur plusieurs services et un dépôt hors Atlas. |
+| E | HOPT-040/045/046 : appliquer les contrôles conditionnels aux nouveaux modules web/serveur/worker, isolation des projets, cache et permissions, aucun export externe implicite ; utiliser le guard existant et tester ses consommateurs avant de le modifier. |
+| F | HOPT-047 : preuves A/B à qualité/sécurité égales sur les scénarios réels concernés, tests ciblés puis certification exacte finale, recette serveur/worker/mobile et Windows distincte. Un objectif multi-heure n'est pas une garantie ; arrêt motivé et checkpoint si limite réelle. |
+
+Mesurer les répétitions d'analyses, relances manuelles, contexte injecté, appels modèles/outils, tokens, tâches utiles terminées et temps actif ; ne pas optimiser le nombre de tokens au détriment de la qualité. #60 apporte les outils d'évaluation justifiés, #61 les observations matériel ; #9 distribue le worker, #64 possède les services et le transport. Le contrat source #62 doit référencer cette requalification ; aucun ID supplémentaire HOPT n'est créé.
 
 ## Frontières de PR
 
