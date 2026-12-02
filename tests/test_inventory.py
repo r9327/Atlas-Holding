@@ -38,6 +38,31 @@ class InventoryTests(unittest.TestCase):
             time.sleep(.25)
             self.assertEqual(heartbeat.stat().st_size, size_after_timeout)
 
+    def test_canonical_process_runner_caps_both_pipes_without_temp_files(self):
+        from holding.bounded_process import BoundedProcessError, run_bounded
+        from holding.probe_process import ProbeProcessError, run_probe
+        root = Path.cwd().resolve()
+        env = dict(os.environ)
+        def run(code):
+            return run_bounded((sys.executable,"-B","-c",code), cwd=root,
+                               environment=env, timeout_seconds=3,
+                               stdout_limit=1024, stderr_limit=1024)
+        with patch("tempfile.TemporaryFile",side_effect=AssertionError("No disk capture")):
+            result = run("import sys;sys.stdout.buffer.write(b'x'*1024);"
+                         "sys.stderr.buffer.write(b'y'*1024)")
+            self.assertEqual((len(result.stdout),len(result.stderr)),(1024,1024))
+            for stream in ("stdout","stderr"):
+                code = f"import sys;sys.{stream}.buffer.write(b'x'*2000000);sys.{stream}.flush()"
+                with self.assertRaisesRegex(BoundedProcessError,stream):
+                    run(code)
+                with self.assertRaisesRegex(ProbeProcessError,stream):
+                    run_probe([sys.executable,"-B","-c",code],environment=env,
+                              timeout=3,max_output_bytes=1024)
+            result = run("import subprocess,sys;"
+                         "subprocess.Popen([sys.executable,'-c','import time;time.sleep(8)'],"
+                         "stdout=sys.stdout,stderr=sys.stderr);print('parent finished',flush=True)")
+            self.assertIn(b"parent finished",result.stdout)
+
     def test_program_probe_does_not_inherit_session_secrets(self):
         before = os.environ.get("GITHUB_TOKEN")
         os.environ["GITHUB_TOKEN"] = "must-not-reach-probe"
