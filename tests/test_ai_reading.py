@@ -105,6 +105,21 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertEqual({doc["path"] for doc in changed["documents"]},
                          set((*CORE, *SPECIALIZED)))
 
+    def test_regular_documentation_is_a_known_scope_without_promoting_it_to_contract(self):
+        for path in ("README.md", "docs/tutorial/user-guide.md", "foreign/extra.md"):
+            self.write(path, "# source, not a normative contract")
+        sha = self.commit()
+        for path in ("README.md", "docs/tutorial/user-guide.md"):
+            with self.subTest(path=path):
+                result = inventory(self.root, sha, "localized_fix", (path,), receipt=True)
+                self.assertTrue(result["scope_resolved"])
+                self.assertNotIn(path, [d["path"] for d in result["documents"]])
+                self.assertTrue(set(SPECIALIZED) <= {d["path"] for d in result["documents"]})
+                self.assertFalse(result["mutation_authorized"])
+        unknown = inventory(self.root, sha, "localized_fix", ("foreign/extra.md",))
+        self.assertFalse(unknown["scope_resolved"])
+        self.assertEqual(unknown["unresolved_paths"], ["foreign/extra.md"])
+
     def test_explicit_provider_contract_is_not_omitted(self):
         result = inventory(self.root, self.sha, "read_only",
                            ("CLAUDE.md",), "copilot")

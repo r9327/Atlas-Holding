@@ -151,7 +151,12 @@ def _path_scope(path: str, task: str) -> tuple[str, ...] | None:
         for group in (ARCHITECTURE, TOOLS, ROADMAP, QUALITY):
             if path in group:
                 return group
-    if path in (*CORE, *SPECIALIZED, *PROVIDERS.values(), "ROADMAP.md"):
+    if path in (*CORE, *SPECIALIZED, *PROVIDERS.values(), "ROADMAP.md", "README.md"):
+        return SPECIALIZED
+    if path.startswith("docs/") and path.endswith(".md"):
+        # An ordinary documentation source is a known scope, not necessarily
+        # an authority to add to the mandatory contract set. Retain the full
+        # specialized contracts because doc edits can change release rules.
         return SPECIALIZED
     if path.startswith(("holding/", "tests/", "tools/", "docs/roadmap/",
                         ".ai/", ".agents/", ".github/", "config/")):
