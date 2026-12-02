@@ -75,10 +75,13 @@ def _bounded_read(path: Path, limit: int) -> bytes:
 def _entry_limit_reached(entries: Path, limit: int) -> bool:
     # No list of all filenames and no full scan when the quota is reached.
     count = 0
-    for _ in entries.glob("*.json"):
-        count += 1
-        if count >= limit:
-            return True
+    with os.scandir(entries) as candidates:
+        for entry in candidates:
+            name = entry.name.casefold() if os.name == "nt" else entry.name
+            if name.endswith(".json"):
+                count += 1
+                if count >= limit:
+                    return True
     return False
 
 
@@ -117,6 +120,14 @@ def store_batch(root: Path, batch: DocumentBatch, *, format: str,
         raise DocumentCacheError("unsafe cache pointer")
     if not pointer.exists() and _entry_limit_reached(entries, max_entries):
         raise DocumentCacheError("cache entry count exceeded")
+    metadata = {
+        "schema": _SCHEMA, "source": batch.source, "format": format,
+        "id_field": id_field, "table_index": table_index,
+        "wire_sha256": digest,
+    }
+    encoded = json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > _MAX_METADATA:
+        raise DocumentCacheError("cache metadata exceeds budget")
     blob = objects / (digest + ".json")
     if blob.is_symlink():
         raise DocumentCacheError("unsafe cached blob")
@@ -124,16 +135,8 @@ def store_batch(root: Path, batch: DocumentBatch, *, format: str,
         _atomic_bytes(blob, wire)
     elif sha256(_bounded_read(blob, _MAX_WIRE)).hexdigest() != digest:
         raise DocumentCacheError("existing cache blob was corrupted")
-    metadata = {
-        "schema": _SCHEMA, "source": batch.source, "format": format,
-        "id_field": id_field, "table_index": table_index,
-        "wire_sha256": digest,
-    }
-    encoded = json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # Identical replay already verified the content-addressed blob. Preserve
     # pointer bytes and mtime; avoid temporary file, fsync and rename.
-    if len(encoded) > _MAX_METADATA:
-        raise DocumentCacheError("cache metadata exceeds budget")
     if not pointer.exists() or _bounded_read(pointer, _MAX_METADATA) != encoded:
         _atomic_bytes(pointer, encoded)
     return digest
