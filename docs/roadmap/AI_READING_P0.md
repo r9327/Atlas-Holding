@@ -216,3 +216,23 @@ compatible si son accusé de règles est correct. Ces données ne déterminent
 ni permissions, ni qualité, ni couverture, ni certification. La suite de
 tests l'exerce avec un serveur de test ; cela ne constitue pas un essai
 A/B fournisseur.
+
+
+### Recette Windows du chemin de lecture
+
+Sur une machine Windows qui dispose déjà de l'adaptateur natif construit
+depuis le candidat et d'un modèle Ollama local épinglé, le harnais existant
+accepte une recette dédiée, sans télécharger de modèle ni toucher à un
+projet réel :
+
+```powershell
+py -3.13 -B -X utf8 -m tests.native_windows_code_mission_smoke --agent C:\Atlas\agents\AtlasHoldingAgent.exe --model-json C:\Atlas\agents\AtlasHoldingModel.json --qualify-reading
+```
+
+Le test crée un dépôt jetable et écrit un marqueur aléatoire uniquement dans
+un document de règles spécialisé non visible par la collecte facultative.
+Il exige un patch limité à la portée enrôlée et un AST exact où le marqueur
+apparaît sans ajout de code exécutable. Il refuse un compteur de tokens
+Ollama manquant, ne passe jamais en mode simulé et laisse la mission en
+`QA_PENDING`. Un succès éventuel atteste ce scénario local précis, pas le
+parcours A/B complet ni la certification.
