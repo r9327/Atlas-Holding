@@ -12,7 +12,7 @@ from unittest.mock import patch
 from tools import ai_reading
 from tools.ai_reading import (
     CORE, PROFILE, PROVIDERS, SPECIALIZED, TOOLS, MAX_DOCUMENT,
-    ReadingError, inventory,
+    ReadingError, inventory, verify_retrieval_receipt,
 )
 
 
@@ -415,6 +415,46 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertIn("Aucune lecture, permission ni preuve transférée", preview["text"])
         self.assertEqual(preview["provider_injection"], "NOT_OBSERVED")
         self.assertTrue(preview["active_entry_budget_reason"])
+
+    def test_section_index_limit_preserves_all_bytes(self):
+        for content in ("## heading\n" * 140, "## " + "é" * 150 + "\ntext"):
+            with self.subTest(length=len(content)):
+                self.write("AGENTS.md", content)
+                sha = self.commit()
+                report = inventory(self.root, sha, "read_only", ("AGENTS.md",), receipt=True)
+                doc = next(doc for doc in report["retrieval_receipt"]["documents"]
+                           if doc["path"] == "AGENTS.md")
+                self.assertEqual(doc["section_index_mode"], "WHOLE_DOCUMENT_INDEX_LIMIT")
+                self.assertEqual(len(doc["sections"]), 1)
+                section = doc["sections"][0]
+                self.assertEqual(section["start_byte"], 0)
+                self.assertEqual(section["end_byte"], len(content.encode("utf-8")))
+                self.assertEqual(section["sha256"], doc["sha256"])
+
+    def test_retrieval_verification_recomputes_pinned_scope(self):
+        args = (self.root, self.sha, "read_only", ("AGENTS.md",))
+        report = inventory(*args, receipt=True)["retrieval_receipt"]
+        claimed = json.dumps(report).encode("utf-8")
+        self.assertIsNone(verify_retrieval_receipt(*args, claimed))
+        with self.assertRaises(ReadingError):
+            verify_retrieval_receipt(self.root, self.sha, "read_only", ("AI_ENTRYPOINT.md",), claimed)
+        report["mutation_authorized"] = True
+        payload = {key: value for key, value in report.items() if key != "receipt_sha256"}
+        report["receipt_sha256"] = hashlib.sha256(ai_reading._canonical_receipt(payload)).hexdigest()
+        with self.assertRaises(ReadingError):
+            verify_retrieval_receipt(*args, json.dumps(report).encode("utf-8"))
+        self.write("AGENTS.md", "changed worktree")
+        with self.assertRaises(ReadingError):
+            verify_retrieval_receipt(*args, claimed)
+
+    def test_retrieval_verification_rejects_malformed_input(self):
+        args = (self.root, self.sha, "read_only", ("AGENTS.md",))
+        for claimed in (b"", b"[]", b'{"a":1,"a":2}', b'{"a":NaN}', b"\xff"):
+            with self.subTest(claimed=claimed), self.assertRaises(ReadingError):
+                verify_retrieval_receipt(*args, claimed)
+        with patch.object(ai_reading, "MAX_RECEIPT_BYTES", 16):
+            with self.assertRaises(ReadingError):
+                verify_retrieval_receipt(*args, b" " * 17)
 
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):

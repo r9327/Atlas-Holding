@@ -89,3 +89,14 @@ de preuve. Les mesures distinguent désormais le candidat compact et le
 scénario statique qui additionne aussi l'AGENTS.md actif :
 `active_entry_budget` ne peut pas être confondu avec le seul budget du texte
 prévisualisé. Même ce scénario ne prouve pas l'injection réelle du fournisseur.
+
+Les index de sections sont bornés (128 plages, titre de 256 octets maximum).
+Si ces limites sont dépassées, une plage unique représente tous les octets
+avec le statut WHOLE_DOCUMENT_INDEX_LIMIT, sans perte de contenu. Reçu
+canonique limité à 8 Mio, dépassement bloquant. La fonction
+`verify_retrieval_receipt` recalcule l'inventaire à partir d'entrées épinglées
+par l'appelant, compare le JSON canonique et rejette les champs dupliqués,
+les valeurs non JSON, les différences de scope, SHA ou état observé.
+Un hash recalculé par un modèle sur une fausse déclaration ne suffit pas.
+Ce contrôle de correspondance ne valide pas la mission, le projet, les
+permissions ou la lecture par l'agent, et ne remplace aucun gate runtime.

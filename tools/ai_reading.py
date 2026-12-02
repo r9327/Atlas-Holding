@@ -34,6 +34,9 @@ MAX_DOCUMENT = 256 * 1024
 MAX_SCOPE_PATHS = 64
 MAX_LOT_PATHS = 16
 MAX_PATH_LENGTH = 8192
+MAX_SECTION_RANGES = 128
+MAX_HEADING_BYTES = 256
+MAX_RECEIPT_BYTES = 8 * 1024 * 1024
 
 
 class ReadingError(ValueError):
@@ -268,13 +271,14 @@ def _bootstrap(report: dict, documents: list[Document]) -> dict:
     }
 
 
-def _section_ranges(path: str, text: str) -> list[dict]:
+def _section_ranges(path: str, text: str) -> tuple[str, list[dict]]:
     """Index lossless byte ranges; headings are labels, not semantic policy IDs."""
     raw = text.encode("utf-8")
     boundaries = [(0, 1, None)]
     lines = raw.splitlines(keepends=True)
     offset = 0
     fence = None
+    mode = "MARKDOWN_HEADINGS" if path.endswith(".md") else "WHOLE_DOCUMENT"
     if path.endswith(".md"):
         for number, line in enumerate(lines, 1):
             body = line.rstrip(b"\r\n")
@@ -286,6 +290,14 @@ def _section_ranges(path: str, text: str) -> list[dict]:
             elif marker:
                 fence = marker[1]
             elif re.match(rb"^#{1,6}[ \t]+", body):
+                # Labels are optional metadata. Preserve the full document
+                # as one hashed range rather than exporting unbounded labels
+                # or silently dropping the remaining sections.
+                if (len(body) > MAX_HEADING_BYTES
+                        or offset != 0 and len(boundaries) >= MAX_SECTION_RANGES):
+                    mode = "WHOLE_DOCUMENT_INDEX_LIMIT"
+                    boundaries = [(0, 1, None)]
+                    break
                 label = body.decode("utf-8")
                 if offset == 0:
                     boundaries[0] = (0, 1, label)
@@ -301,7 +313,17 @@ def _section_ranges(path: str, text: str) -> list[dict]:
             "first_line": first, "last_line": next_line - 1,
             "sha256": hashlib.sha256(raw[start:end]).hexdigest(),
         })
-    return sections
+    return mode, sections
+
+
+def _receipt_document(doc: Document, text: str) -> dict:
+    mode, sections = _section_ranges(doc.path, text)
+    return dict(asdict(doc), section_index_mode=mode, sections=sections)
+
+
+def _canonical_receipt(payload: dict) -> bytes:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True, allow_nan=False).encode("ascii")
 
 
 def _retrieval_receipt(report: dict, retrieved: list[tuple[Document, str]]) -> dict:
@@ -317,15 +339,16 @@ def _retrieval_receipt(report: dict, retrieved: list[tuple[Document, str]]) -> d
         "scope_resolved": report["scope_resolved"],
         "head_matches": report["head_matches"],
         "worktree_clean": report["worktree_clean"],
-        "documents": [dict(asdict(doc), sections=_section_ranges(doc.path, text))
-                      for doc, text in retrieved],
+        "documents": [_receipt_document(doc, text) for doc, text in retrieved],
         "contract_coverage": "NOT_VERIFIED", "agent_reading": "NOT_VERIFIED",
         "authorization_context": "NOT_VERIFIED", "runtime_preflight": "NOT_RUN",
         "mutation_authorized": False,
     }
-    canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"),
-                           ensure_ascii=True).encode("ascii")
-    return dict(receipt, receipt_sha256=hashlib.sha256(canonical).hexdigest())
+    canonical = _canonical_receipt(receipt)
+    result = dict(receipt, receipt_sha256=hashlib.sha256(canonical).hexdigest())
+    if len(_canonical_receipt(result)) > MAX_RECEIPT_BYTES:
+        raise ReadingError("Retrieval receipt exceeds metadata budget")
+    return result
 
 
 def _verify_commit(root: Path, sha: str) -> None:
@@ -453,6 +476,39 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     if receipt:
         report["retrieval_receipt"] = _retrieval_receipt(report, retrieved)
     return report
+
+
+def _unique_receipt_fields(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ReadingError("Duplicate receipt JSON field")
+        result[key] = value
+    return result
+
+
+def verify_retrieval_receipt(root: Path, sha: str, task: str, paths: tuple[str, ...],
+                             claimed: bytes, provider: str = "none", *,
+                             lot_paths: tuple[str, ...] = ()) -> None:
+    """Recompute against caller-pinned inputs; a matching hash is not authority.
+
+    This is only an exact retrieval comparison for Holding contributions. It
+    does not establish a trusted project, mission, agent reading or runtime
+    preflight, and it cannot authorize an edit even when the comparison agrees.
+    """
+    if not isinstance(claimed, bytes) or not 0 < len(claimed) <= MAX_RECEIPT_BYTES:
+        raise ReadingError("Invalid bounded retrieval receipt")
+    try:
+        supplied = json.loads(claimed.decode("utf-8"), object_pairs_hook=_unique_receipt_fields)
+        if not isinstance(supplied, dict):
+            raise ReadingError("Invalid retrieval receipt shape")
+        normalized = _canonical_receipt(supplied)
+    except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+        raise ReadingError("Invalid retrieval receipt JSON") from exc
+    expected = inventory(root, sha, task, paths, provider, lot_paths=lot_paths,
+                         receipt=True)["retrieval_receipt"]
+    if normalized != _canonical_receipt(expected):
+        raise ReadingError("Retrieval receipt differs from pinned snapshot or scope")
 
 
 def main() -> int:
