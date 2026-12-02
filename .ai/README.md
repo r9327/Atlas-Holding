@@ -69,3 +69,16 @@ explicitement ciblée en édition. Les vérifications Git de périmètre sont
 groupées; limites de 64 chemins, 16 lots et 8192 caractères par chemin.
 Le plan de conception `docs/AUTOPILOT_PLAN.md` rejoint le groupe roadmap.
 La couverture transitive reste NOT_VERIFIED; aucun droit n'est accordé.
+
+### Reçu de récupération (AIR-005 partiel, non exécutable)
+
+`--receipt` ajoute un reçu déterministe de récupération, sans texte complet
+par défaut. Chaque document conserve son objet Git, SHA-256 et taille;
+les sections sont des plages d'octets contiguës, non tronquées (titres
+ATX Markdown hors fences comme étiquettes, pas comme identités de règles).
+La somme des plages reconstruit exactement le texte d'origine. Le SHA-256
+du JSON canonique lie commit, scope, lots, fournisseur, risque et état
+observé. Ce hash n'est pas une signature ni un reçu d'autorisation.
+La couverture, la lecture par l'agent et le contexte d'autorisation ne
+sont pas vérifiés; préflight runtime NOT_RUN, mutation_authorized false.
+Aucun contrôle existant n'est remplacé, aucun fichier de preuve n'est écrit.

@@ -244,6 +244,66 @@ def _bootstrap(report: dict, documents: list[Document]) -> dict:
     }
 
 
+def _section_ranges(path: str, text: str) -> list[dict]:
+    """Index lossless byte ranges; headings are labels, not semantic policy IDs."""
+    raw = text.encode("utf-8")
+    boundaries = [(0, 1, None)]
+    lines = raw.splitlines(keepends=True)
+    offset = 0
+    fence = None
+    if path.endswith(".md"):
+        for number, line in enumerate(lines, 1):
+            body = line.rstrip(b"\r\n")
+            marker = re.fullmatch(rb" {0,3}(`{3,}|~{3,})(.*)", body)
+            if fence is not None:
+                if (marker and marker[1][:1] == fence[:1]
+                        and len(marker[1]) >= len(fence) and not marker[2].strip()):
+                    fence = None
+            elif marker:
+                fence = marker[1]
+            elif re.match(rb"^#{1,6}[ \t]+", body):
+                label = body.decode("utf-8")
+                if offset == 0:
+                    boundaries[0] = (0, 1, label)
+                else:
+                    boundaries.append((offset, number, label))
+            offset += len(line)
+    sections = []
+    for (start, first, label), (end, next_line, _) in zip(
+        boundaries, [*boundaries[1:], (len(raw), len(lines) + 1, None)],
+    ):
+        sections.append({
+            "heading": label, "start_byte": start, "end_byte": end,
+            "first_line": first, "last_line": next_line - 1,
+            "sha256": hashlib.sha256(raw[start:end]).hexdigest(),
+        })
+    return sections
+
+
+def _retrieval_receipt(report: dict, retrieved: list[tuple[Document, str]]) -> dict:
+    """Describe exact retrieved bytes; not an agent assertion or execution grant."""
+    receipt = {
+        "schema_version": 1,
+        "kind": "HOLDING_CONTRIBUTION_RETRIEVAL_ONLY",
+        "commit": report["commit"], "task": report["task"],
+        "provider": report["provider"], "advisory_risk": report["advisory_risk"],
+        "requested_paths": report["requested_paths"],
+        "unresolved_paths": report["unresolved_paths"],
+        "lot_paths": report["lot_paths"],
+        "scope_resolved": report["scope_resolved"],
+        "head_matches": report["head_matches"],
+        "worktree_clean": report["worktree_clean"],
+        "documents": [dict(asdict(doc), sections=_section_ranges(doc.path, text))
+                      for doc, text in retrieved],
+        "contract_coverage": "NOT_VERIFIED", "agent_reading": "NOT_VERIFIED",
+        "authorization_context": "NOT_VERIFIED", "runtime_preflight": "NOT_RUN",
+        "mutation_authorized": False,
+    }
+    canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"),
+                           ensure_ascii=True).encode("ascii")
+    return dict(receipt, receipt_sha256=hashlib.sha256(canonical).hexdigest())
+
+
 def _verify_commit(root: Path, sha: str) -> None:
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ReadingError("Exact lowercase commit SHA required")
@@ -284,7 +344,7 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
               provider: str = "none", *, bootstrap: bool = False,
               include_contracts: bool = False,
               previous_sha: str | None = None,
-              lot_paths: tuple[str, ...] = ()) -> dict:
+              lot_paths: tuple[str, ...] = (), receipt: bool = False) -> dict:
     """Inventory a Holding contribution at an exact commit, not a target mission.
 
     Retrieval proves neither reading by an agent nor permission to mutate.
@@ -366,6 +426,8 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         report["contract_texts"] = {doc.path: content for doc, content in retrieved}
     if comparison is not None:
         report["comparison"] = comparison
+    if receipt:
+        report["retrieval_receipt"] = _retrieval_receipt(report, retrieved)
     return report
 
 
@@ -383,11 +445,14 @@ def main() -> int:
                         help="Compare selected contract blobs with an earlier exact commit")
     parser.add_argument("--lot", action="append", default=[],
                         help="Include an exact versioned roadmap document (repeatable)")
+    parser.add_argument("--receipt", action="store_true",
+                        help="Return exact document and section retrieval metadata")
     args = parser.parse_args()
     try:
         report = inventory(ROOT, args.sha, args.task, tuple(args.path), args.provider,
                            bootstrap=args.bootstrap, include_contracts=args.include_contracts,
-                           previous_sha=args.previous_sha, lot_paths=tuple(args.lot))
+                           previous_sha=args.previous_sha, lot_paths=tuple(args.lot),
+                           receipt=args.receipt)
     except ReadingError as exc:
         parser.exit(2, f"BLOCKED: {exc}\n")
     print(json.dumps(report, ensure_ascii=False, indent=2))

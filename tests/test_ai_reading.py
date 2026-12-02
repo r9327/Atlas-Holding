@@ -206,6 +206,7 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertNotIn("contract_texts", result)
         self.assertNotIn("bootstrap", result)
         self.assertNotIn("comparison", result)
+        self.assertNotIn("retrieval_receipt", result)
 
     def test_compare_blob_changes_without_reusing_authority(self):
         previous = self.sha
@@ -334,6 +335,67 @@ class ReadingInventoryTests(unittest.TestCase):
         for invalid in (("holding/engine.py",) * 65, ("x" * 8193,)):
             with self.assertRaises(ReadingError):
                 inventory(self.root, self.sha, "read_only", invalid)
+
+    def test_retrieval_receipt_sections_cover_exact_bytes(self):
+        content = "préface\r\n# Titre\r\nligne é\r\n```md\n## faux\n```\n## Suite\nfin"
+        self.write("AGENTS.md", content)
+        sha = self.commit()
+        report = inventory(self.root, sha, "read_only", ("AGENTS.md",),
+                           receipt=True, include_contracts=True)
+        receipt = report["retrieval_receipt"]
+        for doc in receipt["documents"]:
+            raw = report["contract_texts"][doc["path"]].encode("utf-8")
+            chunks = []
+            offset = 0
+            for section in doc["sections"]:
+                self.assertEqual(section["start_byte"], offset)
+                chunk = raw[offset:section["end_byte"]]
+                self.assertEqual(hashlib.sha256(chunk).hexdigest(), section["sha256"])
+                chunks.append(chunk)
+                offset = section["end_byte"]
+            self.assertEqual(b"".join(chunks), raw)
+        agents = next(doc for doc in receipt["documents"] if doc["path"] == "AGENTS.md")
+        self.assertEqual([x["heading"] for x in agents["sections"]],
+                         [None, "# Titre", "## Suite"])
+        self.assertEqual(agents["sections"][-1]["last_line"], 8)
+        profile = next(doc for doc in receipt["documents"] if doc["path"] == PROFILE)
+        self.assertEqual(len(profile["sections"]), 1)
+
+    def test_retrieval_receipt_digest_binds_scope_and_state(self):
+        args = (self.root, self.sha, "read_only", ("AGENTS.md",))
+        first = inventory(*args, receipt=True)["retrieval_receipt"]
+        second = inventory(*args, receipt=True)["retrieval_receipt"]
+        self.assertEqual(first, second)
+        digest = first["receipt_sha256"]
+        payload = {key: value for key, value in first.items() if key != "receipt_sha256"}
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=True).encode("ascii")
+        self.assertEqual(digest, hashlib.sha256(encoded).hexdigest())
+        different = inventory(self.root, self.sha, "read_only", ("AI_ENTRYPOINT.md",),
+                              receipt=True)["retrieval_receipt"]
+        self.assertNotEqual(digest, different["receipt_sha256"])
+        self.write("AGENTS.md", "dirty")
+        dirty = inventory(*args, receipt=True)["retrieval_receipt"]
+        self.assertFalse(dirty["worktree_clean"])
+        self.assertNotEqual(digest, dirty["receipt_sha256"])
+        self.assertEqual(dirty["agent_reading"], "NOT_VERIFIED")
+        self.assertEqual(dirty["authorization_context"], "NOT_VERIFIED")
+        self.assertEqual(dirty["runtime_preflight"], "NOT_RUN")
+        self.assertFalse(dirty["mutation_authorized"])
+
+    def test_retrieval_receipt_keeps_duplicate_headings_and_lot(self):
+        lot = "docs/roadmap/ACTIVE.md"
+        self.write(lot, "# Lot\n## Critères\na\n## Critères\nb\n")
+        sha = self.commit()
+        report = inventory(self.root, sha, "localized_fix", ("holding/engine.py",),
+                           receipt=True, lot_paths=(lot,))
+        receipt = report["retrieval_receipt"]
+        self.assertEqual(receipt["lot_paths"], [lot])
+        doc = next(doc for doc in receipt["documents"] if doc["path"] == lot)
+        self.assertEqual([x["heading"] for x in doc["sections"]],
+                         ["# Lot", "## Critères", "## Critères"])
+        self.assertNotEqual(doc["sections"][1]["sha256"], doc["sections"][2]["sha256"])
+        self.assertNotIn("contract_texts", report)
 
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):
