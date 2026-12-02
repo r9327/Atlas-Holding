@@ -201,6 +201,53 @@ class ReadingInventoryTests(unittest.TestCase):
         result = inventory(self.root, self.sha, "read_only", ("AGENTS.md",))
         self.assertNotIn("contract_texts", result)
         self.assertNotIn("bootstrap", result)
+        self.assertNotIn("comparison", result)
+
+    def test_compare_blob_changes_without_reusing_authority(self):
+        previous = self.sha
+        self.write("AGENTS.md", "updated")
+        current = self.commit()
+        result = inventory(self.root, current, "localized_fix", ("holding/engine.py",),
+                           previous_sha=previous, include_contracts=True)
+        comparison = result["comparison"]
+        entries = {item["path"]: item for item in comparison["contracts"]}
+        self.assertEqual(comparison["previous_commit"], previous)
+        self.assertEqual(entries["AGENTS.md"]["status"], "CHANGED_BLOB")
+        self.assertEqual(entries["AI_ENTRYPOINT.md"]["status"], "UNCHANGED_BLOB")
+        self.assertEqual(entries["AGENTS.md"]["current_blob_sha"],
+                         self.git("rev-parse", current + ":AGENTS.md"))
+        self.assertEqual(entries["AGENTS.md"]["previous_blob_sha"],
+                         self.git("rev-parse", previous + ":AGENTS.md"))
+        self.assertFalse(comparison["previous_scope_verified"])
+        self.assertFalse(comparison["previous_reading_verified"])
+        self.assertFalse(comparison["reading_reuse_authorized"])
+        self.assertFalse(comparison["proof_reuse_authorized"])
+        self.assertEqual(result["contract_texts"]["AGENTS.md"], "updated")
+
+    def test_compare_new_contract_and_invalid_previous_commit(self):
+        (self.root / "AGENTS.md").unlink()
+        previous = self.commit()
+        self.write("AGENTS.md", "restored")
+        current = self.commit()
+        report = inventory(self.root, current, "read_only", ("AGENTS.md",),
+                           previous_sha=previous)
+        entry = next(item for item in report["comparison"]["contracts"]
+                     if item["path"] == "AGENTS.md")
+        self.assertEqual(entry["status"], "MISSING_OR_NONREGULAR_BEFORE")
+        self.assertIsNone(entry["previous_blob_sha"])
+        for invalid in ("HEAD", "0" * 40):
+            with self.subTest(invalid=invalid), self.assertRaises(ReadingError):
+                inventory(self.root, current, "read_only", ("AGENTS.md",),
+                          previous_sha=invalid)
+
+    def test_compare_same_commit_is_not_reading_proof(self):
+        report = inventory(self.root, self.sha, "read_only", ("AGENTS.md",),
+                           previous_sha=self.sha)
+        comparison = report["comparison"]
+        self.assertTrue(all(item["status"] == "UNCHANGED_BLOB"
+                            for item in comparison["contracts"]))
+        self.assertFalse(comparison["reading_reuse_authorized"])
+        self.assertFalse(comparison["proof_reuse_authorized"])
 
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):

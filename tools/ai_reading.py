@@ -42,6 +42,7 @@ class Document:
     sha256: str
     characters: int
     utf8_bytes: int
+    git_blob_sha: str
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -82,7 +83,7 @@ def _document(root: Path, sha: str, path: str) -> tuple[Document, str]:
         raise ReadingError(f"Invalid UTF-8 contract: {path}") from exc
     if not text.strip():
         raise ReadingError(f"Empty contract: {path}")
-    return Document(path, hashlib.sha256(raw).hexdigest(), len(text), len(raw)), text
+    return Document(path, hashlib.sha256(raw).hexdigest(), len(text), len(raw), blob), text
 
 
 def _path_scope(root: Path, sha: str, path: str,
@@ -171,18 +172,51 @@ def _bootstrap(report: dict, documents: list[Document]) -> dict:
     }
 
 
+def _verify_commit(root: Path, sha: str) -> None:
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise ReadingError("Exact lowercase commit SHA required")
+    if _git(root, "rev-parse", "--verify", sha + "^{commit}").strip() != sha.encode():
+        raise ReadingError("Commit identity mismatch")
+
+
+def _compare_contracts(root: Path, previous_sha: str,
+                       documents: list[Document]) -> dict:
+    """Compare Git object identities, not readings, permissions or proofs."""
+    _verify_commit(root, previous_sha)
+    changes = []
+    for doc in documents:
+        previous_blob = _tree_blob(root, previous_sha, doc.path)
+        if previous_blob is None:
+            status = "MISSING_OR_NONREGULAR_BEFORE"
+        elif previous_blob == doc.git_blob_sha:
+            status = "UNCHANGED_BLOB"
+        else:
+            status = "CHANGED_BLOB"
+        changes.append({
+            "path": doc.path, "previous_blob_sha": previous_blob,
+            "current_blob_sha": doc.git_blob_sha, "status": status,
+        })
+    return {
+        "previous_commit": previous_sha,
+        "comparison_kind": "CURRENT_SELECTION_GIT_BLOBS_ONLY",
+        "contracts": changes,
+        "previous_scope_verified": False,
+        "previous_reading_verified": False,
+        "reading_reuse_authorized": False,
+        "proof_reuse_authorized": False,
+    }
+
+
 def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
               provider: str = "none", *, bootstrap: bool = False,
-              include_contracts: bool = False) -> dict:
+              include_contracts: bool = False,
+              previous_sha: str | None = None) -> dict:
     """Inventory a Holding contribution at an exact commit, not a target mission.
 
     Retrieval proves neither reading by an agent nor permission to mutate.
     No project rules, provider token telemetry, or runtime preflight is inferred.
     """
-    if not isinstance(sha, str) or not SHA.fullmatch(sha):
-        raise ReadingError("Exact lowercase commit SHA required")
-    if _git(root, "rev-parse", "--verify", sha + "^{commit}").strip() != sha.encode():
-        raise ReadingError("Commit identity mismatch")
+    _verify_commit(root, sha)
     if provider != "none" and provider not in PROVIDERS:
         raise ReadingError("Unknown provider")
     profile_doc, profile_text = _document(root, sha, PROFILE)
@@ -216,6 +250,8 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     ]
     documents = [doc for doc, _ in retrieved]
     total = sum(doc.characters for doc in documents)
+    comparison = (_compare_contracts(root, previous_sha, documents)
+                  if previous_sha is not None else None)
     clean = not _git(root, "status", "--porcelain", "--untracked-files=normal")
     current = _git(root, "rev-parse", "--verify", "HEAD").strip() == sha.encode()
     report = {
@@ -234,6 +270,8 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         report["bootstrap"] = _bootstrap(report, documents)
     if include_contracts:
         report["contract_texts"] = {doc.path: content for doc, content in retrieved}
+    if comparison is not None:
+        report["comparison"] = comparison
     return report
 
 
@@ -247,10 +285,13 @@ def main() -> int:
                         help="Render and measure a staged reading preview")
     parser.add_argument("--include-contracts", action="store_true",
                         help="Return complete selected contract text from the same commit")
+    parser.add_argument("--previous-sha",
+                        help="Compare selected contract blobs with an earlier exact commit")
     args = parser.parse_args()
     try:
         report = inventory(ROOT, args.sha, args.task, tuple(args.path), args.provider,
-                           bootstrap=args.bootstrap, include_contracts=args.include_contracts)
+                           bootstrap=args.bootstrap, include_contracts=args.include_contracts,
+                           previous_sha=args.previous_sha)
     except ReadingError as exc:
         parser.exit(2, f"BLOCKED: {exc}\n")
     print(json.dumps(report, ensure_ascii=False, indent=2))

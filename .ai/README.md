@@ -38,3 +38,14 @@ l'amorçage prévisualisé avec l'entrée déclarée; aucun texte n'est tronqué
 Les métriques n'incluent pas les enveloppes d'outils, le lot réel, le handoff
 ou les instructions effectivement injectées par un fournisseur. Le CLI
 ne doit pas être utilisé pour remplacer la lecture intégrale avant édition.
+
+### Comparaison de reprise (AIR-006 partiel)
+
+`--previous-sha SHA_PRÉCÉDENT` compare les identifiants de blobs Git des
+contrats sélectionnés actuellement au snapshot précédent, sans relire leur
+ancien contenu ni introduire un cache parallèle. Identifie les contenus
+inchangés, modifiés et absents/non réguliers précédemment. La comparaison
+ne prouve pas le scope, la lecture ou les permissions antérieures ; elle ne
+réutilise aucune preuve et ne permet pas de sauter une lecture obligatoire.
+Le raccord au handoff existant, aux décisions projet et à l'invalidation du
+contexte d'autorisation reste à réaliser. Aucun état de reprise n'est écrit.
