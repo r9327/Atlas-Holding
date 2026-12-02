@@ -86,9 +86,9 @@ class HoldingService:
 
     @classmethod
     def from_local_agent(cls, settings: ServiceSettings, *, program,
+                         required_contract_paths: tuple[str, ...] | None = None,
                          git: GitWorktrees, health_directory: Path,
-                         online: Callable[[], bool], github_pr_observer=None,
-                         required_contract_paths: tuple[str, ...] | None = None) -> "HoldingService":
+                         online: Callable[[], bool], github_pr_observer=None) -> "HoldingService":
         """Trusted setup only: bind the fixed local binary to leased Git writes.
 
         The user-onboarded config must choose the binary and repository. A

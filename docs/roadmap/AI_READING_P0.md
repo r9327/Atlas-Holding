@@ -129,9 +129,11 @@ la lecture effective, le budget de tokens du modèle ni un PASS.
 Préflight propriétaire, profil exhaustif et pins de livraison restent
 à qualifier; ne pas autoriser de repli silencieux.
 
-La comparaison locale des branches #67 et #65 (`97b7e67`) confirme un
-conflit d'intégration dans `holding/service.py`. Ne pas importer la branche
-#65 dans ce lot indépendant; résoudre le raccord lors de l'intégration
-des propriétaires. La vérification A/B incluant Codex/Work n'a pas été
-lancée lors de cette reprise; Windows natif et inférence Ollama réelle
-restent distincts des tests sur doubles.
+Le paramètre keyword-only a été déplacé pour éviter un conflit textuel
+dans `holding/service.py` avec #65 (`97b7e67`), sans importer cette branche.
+Un test du service exerce le chemin avec un processus réel de fixture,
+contrat exact et état `QA_PENDING` sans preuve certifiée. La sélection des
+contrats par les propriétaires et le raccord fonctionnel de #65 restent
+à qualifier. Les essais A/B incluant Codex/Work n'ont pas été lancés lors
+de cette reprise; Windows natif et inférence Ollama réelle restent
+distincts des essais sur doubles.
