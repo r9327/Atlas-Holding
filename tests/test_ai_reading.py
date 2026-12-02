@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 from tools.ai_reading import (
-    CORE, PROFILE, PROVIDERS, SPECIALIZED, TOOLS, ReadingError, inventory,
+    CORE, PROFILE, PROVIDERS, SPECIALIZED, TOOLS, MAX_DOCUMENT,
+    ReadingError, inventory,
 )
 
 
@@ -23,9 +24,13 @@ class ReadingInventoryTests(unittest.TestCase):
         self.git("config", "user.email", "fixture@example.invalid")
         for path in (*CORE, *SPECIALIZED, *PROVIDERS.values()):
             self.write(path, "règle\n")
+        self.write("holding/mcp_policy.py", "# fixture")
+        self.write("holding/engine.py", "# fixture")
         self.write(PROFILE, json.dumps({
+            "schema_version": 1,
             "status": "advisory_only",
             "task_profiles": {
+                "read_only": {"risk": "LOW"},
                 "localized_fix": {"risk": "MEDIUM"},
                 "structural": {"risk": "HIGH"},
             },
@@ -59,14 +64,17 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertEqual(docs["AGENTS.md"]["characters"], 6)
         self.assertEqual(docs["AGENTS.md"]["utf8_bytes"], 7)
         self.assertEqual(len(result["documents"]), len(docs))
+        self.assertTrue(result["head_matches"])
+        self.assertFalse(result["worktree_clean"])
         self.assertFalse(result["mutation_authorized"])
         self.assertIsNone(result["provider_tokens"])
 
     def test_unknown_and_glob_expand_not_authorize(self):
-        for path in ("../outside", "holding/*.py", "new/unknown.py", "a\\b"):
+        for path in ("../outside", "holding/*.py", "new/unknown.py", "holding/new.py", "holding", "a\\b"):
             with self.subTest(path=path):
                 result = inventory(self.root, self.sha, "localized_fix", (path,))
                 self.assertFalse(result["scope_resolved"])
+                self.assertEqual(result["unresolved_paths"], [path])
                 self.assertTrue(set(SPECIALIZED) <= {
                     doc["path"] for doc in result["documents"]
                 })
@@ -78,6 +86,40 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertTrue(set(SPECIALIZED) <= {
             doc["path"] for doc in result["documents"]
         })
+
+    def test_read_only_direct_contract_has_narrow_route(self):
+        result = inventory(self.root, self.sha, "read_only",
+                           ("docs/LOCAL_MCP.md",))
+        self.assertTrue(result["scope_resolved"])
+        self.assertTrue(result["worktree_clean"])
+        self.assertEqual({doc["path"] for doc in result["documents"]},
+                         set((*CORE, *TOOLS)))
+        changed = inventory(self.root, self.sha, "localized_fix",
+                            ("docs/LOCAL_MCP.md",))
+        self.assertEqual({doc["path"] for doc in changed["documents"]},
+                         set((*CORE, *SPECIALIZED)))
+
+    def test_replacement_ref_cannot_change_snapshot(self):
+        self.write("AGENTS.md", "replacement")
+        new = self.commit()
+        self.git("replace", self.sha, new)
+        result = inventory(self.root, self.sha, "localized_fix",
+                           ("holding/engine.py",))
+        doc = next(d for d in result["documents"] if d["path"] == "AGENTS.md")
+        self.assertEqual(doc["sha256"],
+                         hashlib.sha256("règle\n".encode()).hexdigest())
+
+    def test_nonregular_and_oversized_contract_rejected(self):
+        self.write("AGENTS.md", "x" * (MAX_DOCUMENT + 1))
+        oversized = self.commit()
+        with self.assertRaises(ReadingError):
+            inventory(self.root, oversized, "localized_fix", ("holding/engine.py",))
+        blob = self.git("rev-parse", self.sha + ":AGENTS.md")
+        self.git("update-index", "--cacheinfo", "120000," + blob + ",AGENTS.md")
+        self.git("commit", "-qm", "symlink fixture")
+        with self.assertRaises(ReadingError):
+            inventory(self.root, self.git("rev-parse", "HEAD"), "localized_fix",
+                      ("holding/engine.py",))
 
     def test_stale_head_and_missing_contract(self):
         self.write("AGENTS.md", "new")

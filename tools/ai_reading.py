@@ -47,21 +47,29 @@ class Document:
 def _git(root: Path, *args: str) -> bytes:
     try:
         return subprocess.run(
-            ["git", "-C", str(root), *args], check=True, capture_output=True,
+            ["git", "--no-replace-objects", "--literal-pathspecs",
+             "--no-optional-locks", "-C", str(root), *args],
+            check=True, capture_output=True,
             timeout=15,
         ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReadingError("Git snapshot unavailable") from exc
 
 
-def _document(root: Path, sha: str, path: str) -> tuple[Document, str]:
-    # Only paths from this tool's fixed catalogue are passed here. Read Git
-    # objects rather than a mutable checkout, rejecting symlink/tree entries.
-    entry = _git(root, "ls-tree", "-z", sha, "--", path)
+def _tree_blob(root: Path, sha: str, path: str) -> str | None:
+    entry = _git(root, "ls-tree", "--full-tree", "-z", sha, "--", path)
     match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40})\t([^\x00]+)\x00", entry)
     if not match or match[2] != path.encode("utf-8"):
+        return None
+    return match[1].decode("ascii")
+
+
+def _document(root: Path, sha: str, path: str) -> tuple[Document, str]:
+    # Only paths from the fixed contract catalogue are read as content.
+    # A committed symlink is not a regular contract.
+    blob = _tree_blob(root, sha, path)
+    if blob is None:
         raise ReadingError(f"Missing regular contract: {path}")
-    blob = match[1].decode("ascii")
     size = int(_git(root, "cat-file", "-s", blob))
     if not 0 < size <= MAX_DOCUMENT:
         raise ReadingError(f"Invalid contract size: {path}")
@@ -77,9 +85,10 @@ def _document(root: Path, sha: str, path: str) -> tuple[Document, str]:
     return Document(path, hashlib.sha256(raw).hexdigest(), len(text), len(raw)), text
 
 
-def _path_scope(path: str) -> tuple[str, ...] | None:
-    # Explicit repository-relative paths only. Unknown, glob and ambiguous
-    # paths expand the advisory route instead of silently narrowing it.
+def _path_scope(root: Path, sha: str, path: str,
+                task: str) -> tuple[str, ...] | None:
+    # Explicit, existing repository-relative paths only. A directory, newly
+    # introduced path, glob or unknown scope requires conservative review.
     if not isinstance(path, str) or not path or "\\" in path:
         return None
     if any(c in path for c in "*?[]:\x00\r\n"):
@@ -87,28 +96,22 @@ def _path_scope(path: str) -> tuple[str, ...] | None:
     p = PurePosixPath(path)
     if p.is_absolute() or p.as_posix() != path or ".." in p.parts:
         return None
-    if path in (*CORE, *SPECIALIZED, *PROVIDERS.values()) or path.startswith(
-        (".ai/", ".agents/", ".github/", "config/")
-    ):
+    if _tree_blob(root, sha, path) is None:
+        return None
+    # Only direct inspection of a known contract has a narrow advisory
+    # route. Source changes can have transitive effects: do not infer their
+    # complete obligations from substrings of filenames.
+    if task == "read_only":
+        if path in (*CORE, *PROVIDERS.values()):
+            return ()
+        for group in (ARCHITECTURE, TOOLS, ROADMAP, QUALITY):
+            if path in group:
+                return group
+    if path in (*CORE, *SPECIALIZED, *PROVIDERS.values(), "ROADMAP.md"):
         return SPECIALIZED
-    if path.startswith("tools/"):
-        return (*ARCHITECTURE, *QUALITY, *TOOLS)
-    if path.startswith("holding/") or path.startswith("tests/"):
-        name = p.name.casefold()
-        docs = [*ARCHITECTURE, *QUALITY]
-        if any(word in name for word in (
-            "agent", "mcp", "tool", "model", "ollama", "inventory", "provision",
-            "worker", "resource", "protocol", "opencode", "process",
-        )):
-            docs.extend(TOOLS)
-        if any(word in name for word in (
-            "mission", "roadmap", "engine", "autonomy", "state", "recovery",
-            "sync", "github", "project", "service", "journal", "grant",
-        )):
-            docs.extend(ROADMAP)
-        return tuple(docs)
-    if path == "ROADMAP.md" or path.startswith("docs/roadmap/"):
-        return (*ROADMAP, *ARCHITECTURE, *QUALITY)
+    if path.startswith(("holding/", "tests/", "tools/", "docs/roadmap/",
+                        ".ai/", ".agents/", ".github/", "config/")):
+        return SPECIALIZED
     return None
 
 
@@ -130,22 +133,23 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         profile = json.loads(profile_text)
         tasks = profile["task_profiles"]
         risk = tasks[task]["risk"]
-        if profile["status"] != "advisory_only" or risk not in {
-            "LOW", "MEDIUM", "HIGH", "CRITICAL",
-        }:
+        if (profile.get("schema_version") != 1
+                or profile["status"] != "advisory_only"
+                or risk not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}):
             raise ValueError
     except (KeyError, TypeError, ValueError) as exc:
         raise ReadingError("Unknown task or invalid advisory profile") from exc
     selected = list(CORE)
     if provider != "none":
         selected.append(PROVIDERS[provider])
-    unresolved = not paths
+    unresolved_paths = []
     for path in paths:
-        scope = _path_scope(path)
+        scope = _path_scope(root, sha, path, task)
         if scope is None:
-            unresolved = True
+            unresolved_paths.append(path)
         else:
             selected.extend(scope)
+    unresolved = not paths or bool(unresolved_paths)
     if unresolved or risk in {"HIGH", "CRITICAL"}:
         selected.extend(SPECIALIZED)
     documents = [
@@ -153,10 +157,13 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         for path in dict.fromkeys(selected)
     ]
     total = sum(doc.characters for doc in documents)
+    clean = not _git(root, "status", "--porcelain", "--untracked-files=normal")
     current = _git(root, "rev-parse", "--verify", "HEAD").strip() == sha.encode()
     return {
         "commit": sha, "task": task, "advisory_risk": risk, "provider": provider,
-        "head_matches": current, "scope_resolved": not unresolved,
+        "head_matches": current, "worktree_clean": clean,
+        "scope_resolved": not unresolved,
+        "requested_paths": list(paths), "unresolved_paths": unresolved_paths,
         "documents": [asdict(doc) for doc in documents],
         "selected_document_characters": total,
         "selected_document_utf8_bytes": sum(doc.utf8_bytes for doc in documents),
@@ -178,7 +185,9 @@ def main() -> int:
     except ReadingError as exc:
         parser.exit(2, f"BLOCKED: {exc}\n")
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["head_matches"] and report["scope_resolved"] else 2
+    return 0 if all(report[key] for key in (
+        "head_matches", "worktree_clean", "scope_resolved",
+    )) else 2
 
 
 if __name__ == "__main__":

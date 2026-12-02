@@ -12,8 +12,13 @@ Contrôle statique: python -B -X utf8 -m tools.ai_policy_check. Ce contrôle ne 
 
 Le CLI utilise les catégories consultatives existantes et sélectionne les
 contrats versionnés du dépôt Holding, avec empreintes SHA-256 et volumes
-statiques. Un scope inconnu, absent ou glob étend les contrats connus et
-retourne un statut non résolu ; un HEAD différent n'est pas courant.
+statiques. Un scope inconnu, absent, nouveau, non régulier ou glob étend les contrats
+connus et retourne un statut non résolu. Seule l'inspection en lecture
+seule d'un contrat identifié utilise une route spécialisée réduite ; les
+changements de sources et les risques élevés conservent tous les groupes
+connus, faute de couverture transitive qualifiée. Les chemins de scope sont
+vérifiés dans l'arbre Git au commit demandé, sans refs de remplacement.
+Un HEAD différent ou un worktree non propre est signalé, sans mutation.
 Aucun texte n'est tronqué. Les règles complètes restent en vigueur et doivent
 être lues ; une liste de références n'atteste pas leur lecture. Les métriques
 ne sont pas celles du prompt réellement transmis. Cette commande ne couvre
