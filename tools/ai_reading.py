@@ -23,13 +23,17 @@ ARCHITECTURE = (
 )
 TOOLS = ("docs/TOOLCHAIN.md", "docs/LOCAL_MCP.md",
          ".agents/skills/plugin-trust/SKILL.md", "config/tool_registry.json")
-ROADMAP = ("docs/ROADMAP_INTAKE.md", "docs/ONLINE_REVALIDATION.md")
+ROADMAP = ("docs/ROADMAP_INTAKE.md", "docs/ONLINE_REVALIDATION.md",
+           "docs/AUTOPILOT_PLAN.md")
 QUALITY = (".agents/skills/evidence-driven-validation/SKILL.md",
            "docs/QUALITY_RELEASE_GATES.md", "docs/WINDOWS_LIVE_ACCEPTANCE.md")
 SPECIALIZED = tuple(dict.fromkeys((*ARCHITECTURE, *TOOLS, *ROADMAP, *QUALITY)))
 PROVIDERS = {"claude": "CLAUDE.md", "copilot": ".github/copilot-instructions.md"}
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_DOCUMENT = 256 * 1024
+MAX_SCOPE_PATHS = 64
+MAX_LOT_PATHS = 16
+MAX_PATH_LENGTH = 8192
 
 
 class ReadingError(ValueError):
@@ -140,27 +144,40 @@ def _document(root: Path, sha: str, path: str) -> tuple[Document, str]:
     return _documents(root, sha, (path,))[0]
 
 
-def _path_scope(root: Path, sha: str, path: str,
-                task: str) -> tuple[str, ...] | None:
-    # Explicit, existing repository-relative paths only. A directory, newly
-    # introduced path, glob or unknown scope requires conservative review.
+def _exact_path(path: str) -> bool:
     if not isinstance(path, str) or not path or "\\" in path:
-        return None
-    if any(c in path for c in "*?[]:\x00\r\n"):
-        return None
+        return False
+    if len(path) > MAX_PATH_LENGTH or any(c in path for c in "*?[]:\x00\r\n"):
+        return False
+    try:
+        path.encode("utf-8")
+    except UnicodeError:
+        return False
     p = PurePosixPath(path)
-    if p.is_absolute() or p.as_posix() != path or ".." in p.parts:
-        return None
-    if _tree_blob(root, sha, path) is None:
-        return None
+    return not p.is_absolute() and p.as_posix() == path and ".." not in p.parts
+
+
+def _lot_path(path: str) -> bool:
+    return _exact_path(path) and (
+        path == "ROADMAP.md" or (
+            path.startswith("docs/roadmap/")
+            and path.endswith((".md", ".plan.json"))
+        )
+    )
+
+
+def _path_scope(path: str, task: str) -> tuple[str, ...] | None:
+    # The caller has already checked that this is an exact regular Git path.
+    if _lot_path(path):
+        return (*SPECIALIZED, path)
+    if path in PROVIDERS.values():
+        return (path,) if task == "read_only" else (*SPECIALIZED, path)
     # Only direct inspection of a known contract has a narrow advisory
     # route. Source changes can have transitive effects: do not infer their
     # complete obligations from substrings of filenames.
     if task == "read_only":
         if path in CORE:
             return ()
-        if path in PROVIDERS.values():
-            return (path,)
         for group in (ARCHITECTURE, TOOLS, ROADMAP, QUALITY):
             if path in group:
                 return group
@@ -177,6 +194,7 @@ def _bootstrap(report: dict, documents: list[Document]) -> dict:
     scope = {
         "task": report["task"], "paths": report["requested_paths"],
         "provider": report["provider"], "risk": report["advisory_risk"],
+        "lots": report["lot_paths"],
     }
     text = (
         "Atlas Holding contribution — lecture préparatoire uniquement.\n"
@@ -265,12 +283,19 @@ def _compare_contracts(root: Path, previous_sha: str,
 def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
               provider: str = "none", *, bootstrap: bool = False,
               include_contracts: bool = False,
-              previous_sha: str | None = None) -> dict:
+              previous_sha: str | None = None,
+              lot_paths: tuple[str, ...] = ()) -> dict:
     """Inventory a Holding contribution at an exact commit, not a target mission.
 
     Retrieval proves neither reading by an agent nor permission to mutate.
     No project rules, provider token telemetry, or runtime preflight is inferred.
     """
+    if (len(paths) > MAX_SCOPE_PATHS or len(lot_paths) > MAX_LOT_PATHS
+            or any(not isinstance(path, str) or len(path) > MAX_PATH_LENGTH
+                   for path in (*paths, *lot_paths))):
+        raise ReadingError("Scope exceeds bounded inventory limits")
+    if any(not _lot_path(path) for path in lot_paths):
+        raise ReadingError("Lot must be an exact versioned roadmap document")
     _verify_commit(root, sha)
     if provider != "none" and provider not in PROVIDERS:
         raise ReadingError("Unknown provider")
@@ -289,16 +314,23 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     selected = list(CORE)
     if provider != "none":
         selected.append(PROVIDERS[provider])
+    # Batch scope existence checks without reading source file contents.
+    checked = _tree_blobs(root, sha, tuple(dict.fromkeys(
+        path for path in (*paths, *lot_paths) if _exact_path(path)
+    )))
+    if any(path not in checked for path in lot_paths):
+        raise ReadingError("Lot missing or not a regular Git document")
     unresolved_paths = []
     for path in paths:
-        scope = _path_scope(root, sha, path, task)
+        scope = _path_scope(path, task) if path in checked else None
         if scope is None:
             unresolved_paths.append(path)
         else:
             selected.extend(scope)
     unresolved = not paths or bool(unresolved_paths)
-    if unresolved or risk in {"HIGH", "CRITICAL"}:
+    if unresolved or risk in {"HIGH", "CRITICAL"} or lot_paths:
         selected.extend(SPECIALIZED)
+    selected.extend(lot_paths)
     selected = tuple(dict.fromkeys(selected))
     retrieved_by_path = {
         doc.path: (doc, text) for doc, text in _documents(
@@ -318,6 +350,9 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         "head_matches": current, "worktree_clean": clean,
         "scope_resolved": not unresolved,
         "requested_paths": list(paths), "unresolved_paths": unresolved_paths,
+        "lot_paths": list(dict.fromkeys(lot_paths)),
+        "lot_context": "EXPLICIT_DOCUMENTS" if lot_paths else "NOT_SPECIFIED",
+        "contract_coverage": "NOT_VERIFIED",
         "documents": [asdict(doc) for doc in documents],
         "selected_document_characters": total,
         "selected_document_utf8_bytes": sum(doc.utf8_bytes for doc in documents),
@@ -346,11 +381,13 @@ def main() -> int:
                         help="Return complete selected contract text from the same commit")
     parser.add_argument("--previous-sha",
                         help="Compare selected contract blobs with an earlier exact commit")
+    parser.add_argument("--lot", action="append", default=[],
+                        help="Include an exact versioned roadmap document (repeatable)")
     args = parser.parse_args()
     try:
         report = inventory(ROOT, args.sha, args.task, tuple(args.path), args.provider,
                            bootstrap=args.bootstrap, include_contracts=args.include_contracts,
-                           previous_sha=args.previous_sha)
+                           previous_sha=args.previous_sha, lot_paths=tuple(args.lot))
     except ReadingError as exc:
         parser.exit(2, f"BLOCKED: {exc}\n")
     print(json.dumps(report, ensure_ascii=False, indent=2))

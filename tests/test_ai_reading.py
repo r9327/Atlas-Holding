@@ -28,6 +28,8 @@ class ReadingInventoryTests(unittest.TestCase):
             self.write(path, "règle\n")
         self.write("holding/mcp_policy.py", "# fixture")
         self.write("holding/engine.py", "# fixture")
+        self.write("ROADMAP.md", "# historical roadmap")
+        self.write("docs/roadmap/ACTIVE.md", "# active lot\ncriteria")
         self.write(PROFILE, json.dumps({
             "schema_version": 1,
             "status": "advisory_only",
@@ -289,6 +291,49 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertEqual(report["contract_texts"]["AI_ENTRYPOINT.md"], "different é")
         self.assertEqual(list(report["contract_texts"]),
                          [doc["path"] for doc in report["documents"]])
+
+    def test_explicit_lot_is_included_without_historical_roadmap(self):
+        lot = "docs/roadmap/ACTIVE.md"
+        report = inventory(self.root, self.sha, "localized_fix", ("holding/engine.py",),
+                           lot_paths=(lot, lot), include_contracts=True, bootstrap=True)
+        self.assertEqual(report["lot_paths"], [lot])
+        self.assertEqual(report["lot_context"], "EXPLICIT_DOCUMENTS")
+        self.assertEqual(report["contract_texts"][lot], "# active lot\ncriteria")
+        self.assertIn(lot, report["bootstrap"]["text"])
+        self.assertNotIn("ROADMAP.md", report["contract_texts"])
+        self.assertEqual(report["contract_coverage"], "NOT_VERIFIED")
+        self.assertFalse(report["mutation_authorized"])
+
+    def test_explicit_roadmap_scope_and_other_provider_on_mutation(self):
+        report = inventory(self.root, self.sha, "localized_fix",
+                           ("ROADMAP.md", "CLAUDE.md"), "copilot",
+                           include_contracts=True)
+        self.assertTrue(report["scope_resolved"])
+        self.assertEqual(report["contract_texts"]["ROADMAP.md"], "# historical roadmap")
+        self.assertTrue(set(PROVIDERS.values()) <= report["contract_texts"].keys())
+
+    def test_invalid_lot_fails_closed(self):
+        for path in ("../ROADMAP.md", "holding/engine.py", "docs/roadmap/*.md",
+                     "docs/roadmap/MISSING.md", "docs/roadmap/ACTIVE.md/",
+                     "docs/roadmap/ACTIVE.md\x00"):
+            with self.subTest(path=path), self.assertRaises(ReadingError):
+                inventory(self.root, self.sha, "read_only", ("AGENTS.md",), lot_paths=(path,))
+        blob = self.git("rev-parse", self.sha + ":docs/roadmap/ACTIVE.md")
+        self.git("update-index", "--cacheinfo", "120000," + blob + ",docs/roadmap/ACTIVE.md")
+        self.git("commit", "-qm", "symlink fixture")
+        with self.assertRaises(ReadingError):
+            inventory(self.root, self.git("rev-parse", "HEAD"), "read_only", ("AGENTS.md",),
+                      lot_paths=("docs/roadmap/ACTIVE.md",))
+
+    def test_scope_batch_and_bounds(self):
+        paths = ("holding/engine.py", "holding/mcp_policy.py", "holding/new.py")
+        with patch.object(ai_reading, "_git", wraps=ai_reading._git) as calls:
+            report = inventory(self.root, self.sha, "localized_fix", paths)
+        self.assertEqual(report["unresolved_paths"], ["holding/new.py"])
+        self.assertEqual(sum(call.args[-3:] == paths for call in calls.call_args_list), 1)
+        for invalid in (("holding/engine.py",) * 65, ("x" * 8193,)):
+            with self.assertRaises(ReadingError):
+                inventory(self.root, self.sha, "read_only", invalid)
 
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):

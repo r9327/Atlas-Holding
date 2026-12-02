@@ -56,3 +56,16 @@ contrôle des en-têtes et de la taille, empreinte Git et SHA-256 du texte.
 Les blobs identiques sont lus une seule fois par lot; les chemins restent
 distincts dans le rapport. La comparaison précédente groupe aussi ses
 lectures de métadonnées. Aucune mise en cache persistante ni permission.
+
+### Contexte explicite du lot
+
+`--lot docs/roadmap/AI_READING_P0.md` ajoute le document complet, au SHA
+exact, à la sélection. Répétable, limité aux chemins réguliers de roadmap
+(`ROADMAP.md`, `docs/roadmap/**/*.md` ou `*.plan.json` explicitement nommés,
+pas de glob). Lot absent/non régulier/invalide : erreur. Aucun lot implicite,
+aucune sélection de roadmap par modèle. Les chemins de roadmap explicitement
+présents dans `--path` sont aussi inclus, ainsi que l'entrée fournisseur
+explicitement ciblée en édition. Les vérifications Git de périmètre sont
+groupées; limites de 64 chemins, 16 lots et 8192 caractères par chemin.
+Le plan de conception `docs/AUTOPILOT_PLAN.md` rejoint le groupe roadmap.
+La couverture transitive reste NOT_VERIFIED; aucun droit n'est accordé.
