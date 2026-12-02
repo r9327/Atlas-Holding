@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from holding.project_plan_binding import (
-    ProjectPlanBindingError, bind_selected_project_plan,
+    ProjectPlanBindingError, bind_selected_project_plan, bind_named_project_plan,
 )
 from holding.project_registry import ProjectRegistry
 
@@ -191,6 +191,28 @@ class SelectedProjectPlanTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stderr)["status"], "BLOCKED")
         self.assertFalse((self.root / "config" / "missions.db").exists())
+
+    def test_selected_local_profile_cannot_import_git_plan(self):
+        entry = self.registry.register(json.dumps({
+            "schema": "project-profile/v2", "kind": "local",
+            "name": "lab-project", "workspace_dir": "lab-data",
+        }))
+        self.registry.select("lab-project", expected_digest=entry.digest)
+        with self.assertRaisesRegex(ProjectPlanBindingError, "no Git roadmap capability"):
+            self.bind(expected_profile_digest=entry.digest)
+
+    def test_named_plan_does_not_depend_on_selection(self):
+        other = self.registry.register(json.dumps(OTHER))
+        self.registry.select(other.profile.name, expected_digest=other.digest)
+        kwargs = dict(project_name=self.entry.profile.name,
+                      expected_profile_digest=self.entry.digest,
+                      expected_snapshot_sha=SHA, expected_source_digest=SOURCE)
+        result = bind_named_project_plan(self.registry, self.planfile.read_bytes(), **kwargs)
+        self.assertEqual(result.profile_digest, self.entry.digest)
+        self.assertEqual(self.registry.selected().digest, other.digest)
+        with self.assertRaises(ProjectPlanBindingError):
+            bind_named_project_plan(self.registry, self.planfile.read_bytes(),
+                                    **dict(kwargs, project_name=other.profile.name))
 
 
 if __name__ == "__main__":

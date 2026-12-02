@@ -80,6 +80,7 @@ def _valid_file(path: Path) -> bool:
 def enroll_local_model(
     install_root: Path, *, selected_model: str, approved: bool,
     num_ctx: int = 8192, timeout: int = 600,
+    expected_model_digest: str | None = None,
 ) -> PinnedModel:
     if type(approved) is not bool or not approved:
         raise LocalModelEnrollmentError("Model selection requires explicit approval")
@@ -93,6 +94,10 @@ def enroll_local_model(
     models = dict(discover_local_models())
     if selected_model not in models:
         raise LocalModelEnrollmentError("Selected model not present in local Ollama")
+    if expected_model_digest is not None and (
+            type(expected_model_digest) is not str or not _DIGEST.fullmatch(expected_model_digest)
+            or models[selected_model] != expected_model_digest):
+        raise LocalModelEnrollmentError("Selected model digest changed since verified selection")
     folder = install_root / "agents"
     if (not folder.is_dir() or folder.is_symlink()
             or folder.resolve(strict=True) != folder):
@@ -139,3 +144,26 @@ def enroll_local_model(
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def enroll_verified_local_model(install_root: Path, *, routing, budget, approved: bool,
+                                role: str = "CODER", timeout: int = 600) -> PinnedModel:
+    """Automatic initial enrollment; no model name, download or pin replacement."""
+    from .model_selection import HardwareBudget, ModelRoutingContext
+    if approved is not True:
+        raise LocalModelEnrollmentError("Model enrollment requires explicit approval")
+    if type(routing) is not ModelRoutingContext or type(budget) is not HardwareBudget:
+        raise LocalModelEnrollmentError("Trusted benchmark context and resource budget required")
+    if role != "CODER":
+        raise LocalModelEnrollmentError("Existing installed agent supports the coder role only")
+    if type(budget.minimum_context_tokens) is not int or not 1024 <= budget.minimum_context_tokens <= 131072:
+        raise LocalModelEnrollmentError("Invalid measured context requirement")
+    selection = routing.select(role=role, budget=budget, installed_models=discover_local_models())
+    if selection.status != "SELECTED":
+        raise LocalModelEnrollmentError("No verified installed model satisfies the task and budget")
+    # Second inventory check in the existing pin owner closes the selection /
+    # enrollment race. An existing healthy config is never overwritten.
+    return enroll_local_model(
+        install_root, selected_model=selection.model_id, approved=approved,
+        expected_model_digest=selection.model_digest, num_ctx=budget.minimum_context_tokens,
+        timeout=timeout)

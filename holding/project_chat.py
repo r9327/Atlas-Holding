@@ -17,7 +17,7 @@ from uuid import uuid4
 from . import ollama_protocol
 from .research_brief import ResearchBriefService
 from .roadmap_import import RoadmapImporter
-from .state_store import StateStore
+from .state_store import StateStore, StoreError
 from .schema import PROJECT_CHAT_SCHEMA, apply_schema
 
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -126,6 +126,10 @@ class ProjectChatCoordinator:
             raise ProjectChatError("Explicit exact repository required")
         if not isinstance(config_path, Path) or not config_path.is_absolute():
             raise ProjectChatError("Trusted absolute model config required")
+        try:
+            store.require_project_repository(repository)
+        except StoreError as exc:
+            raise ProjectChatError(str(exc)) from exc
         self.store = store
         self.repository = repository
         if (circuit_config_path is not None and

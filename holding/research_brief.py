@@ -16,7 +16,7 @@ from typing import Any
 
 from . import ollama_protocol
 from .schema import RESEARCH_BRIEF_SCHEMA, apply_schema
-from .state_store import StateStore
+from .state_store import StateStore, StoreError
 
 
 MISSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
@@ -174,6 +174,10 @@ class ResearchBriefService:
         if (row is None or row["operation"] != "plan"
                 or (require_ready and row["state"] != "READY")):
             raise ResearchBriefError("A READY imported plan mission is required")
+        try:
+            self.store.require_project_repository(row["repo"])
+        except StoreError as exc:
+            raise ResearchBriefError(str(exc)) from exc
         try:
             spec = json.loads(row["spec_json"])
         except (ValueError, TypeError, UnicodeError) as exc:

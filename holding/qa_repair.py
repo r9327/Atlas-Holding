@@ -30,6 +30,7 @@ class QaRepairCoordinator:
                  *, max_rounds: int = 3):
         if not 1 <= max_rounds <= 5:
             raise ValueError("QA repair must be bounded to 1..5 rounds")
+        store.require_project_binding(getattr(git, "project_scope", None))
         self.store = store
         self.git = git
         self.lease = lease
@@ -40,9 +41,7 @@ class QaRepairCoordinator:
         self.lease.assert_owned()
         # UI pause and durable STOP also gate recovery: do not silently
         # requeue work while the operator has suspended Holding.
-        stop = self.store.db.execute(
-            "SELECT value FROM settings WHERE key='stop_requested'").fetchone()
-        if self.store._paused() or (stop is not None and stop[0] == "1"):
+        if self.store.background_suspended():
             return RepairDecision("PAUSED", None, "Holding paused or stopped")
         # Only signed independent FAILs from the trusted verifier are eligible.
         # Bounded scan does not load the entire roadmap or proof history.
@@ -88,9 +87,7 @@ class QaRepairCoordinator:
         # Recheck all mutable conditions under a daemon-fenced SQL transaction.
         with self.store._transaction():
             self.store._assert_daemon_fence(self.lease.owner)
-            stop = self.store.db.execute(
-                "SELECT value FROM settings WHERE key='stop_requested'").fetchone()
-            if self.store._paused() or (stop is not None and stop[0] == "1"):
+            if self.store.background_suspended():
                 return RepairDecision("PAUSED", mid, "Operator paused during QA inspection")
             current = self.store.db.execute("""
                 SELECT m.candidate_sha,p.verdict,p.candidate_sha AS proof_sha

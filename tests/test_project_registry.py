@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -138,6 +139,139 @@ class ProjectRegistryTests(unittest.TestCase):
         profile = self.register(ATLAS)
         self.assertIsInstance(profile.profile, ProjectProfile)
         self.assertFalse((self.root / ".git").exists())
+
+    def test_explicit_identity_is_independent_of_global_selection(self):
+        atlas = self.register(ATLAS)
+        second = self.register(dict(ATLAS, name="atlas-other",
+                                    branch="feat/other", checkout_dir="other-worktree"))
+        local = self.register({"schema": "project-profile/v2", "kind": "local",
+                               "name": "lab-project", "workspace_dir": "lab-data"})
+        self.registry.select("dofus-atlas", expected_digest=atlas.digest)
+        reopened = ProjectRegistry(self.root)
+        self.assertEqual(reopened.resolve("atlas-other", expected_digest=second.digest), second)
+        self.assertEqual(reopened.resolve("lab-project", expected_digest=local.digest), local)
+        self.assertEqual(reopened.selected().digest, atlas.digest)
+        with self.assertRaises(ProjectRegistryError):
+            reopened.resolve("lab-project", expected_digest=atlas.digest)
+        updated = self.registry.register(json.dumps(dict(ATLAS, branch="feat/new")),
+                                         expected_digest=atlas.digest)
+        with self.assertRaises(ProjectRegistryError):
+            reopened.resolve("dofus-atlas", expected_digest=atlas.digest)
+        self.assertEqual(reopened.resolve("dofus-atlas", expected_digest=updated.digest).profile.branch,
+                         "feat/new")
+
+    def test_local_workspace_cannot_overlap_git_checkout_or_change_target(self):
+        old = self.register(ATLAS)
+        raw = {"schema": "project-profile/v2", "kind": "local", "name": "lab-project",
+               "workspace_dir": ATLAS["checkout_dir"]}
+        with self.assertRaisesRegex(ProjectRegistryError, "already assigned"):
+            self.register(raw)
+        raw["workspace_dir"] = "lab-data"
+        local = self.register(raw)
+        with self.assertRaisesRegex(ProjectRegistryError, "new identity"):
+            self.registry.register(json.dumps(dict(ATLAS, repository="example/other")),
+                                   expected_digest=old.digest)
+        with self.assertRaisesRegex(ProjectRegistryError, "new identity"):
+            self.registry.register(json.dumps(dict(PYTHON, name=raw["name"])),
+                                   expected_digest=local.digest)
+        self.assertEqual(len(self.registry.list_entries()), 2)
+
+    def test_scopes_isolate_same_repository_and_local_project(self):
+        a = self.register(ATLAS)
+        b = self.register(dict(ATLAS, name="atlas-other", branch="feat/other",
+                               checkout_dir="other-worktree"))
+        local = self.register({"schema": "project-profile/v2", "kind": "local",
+                               "name": "lab-project", "workspace_dir": "lab-data"})
+        scopes = [self.registry.open_scope(e.profile.name, expected_digest=e.digest)
+                  for e in (a, b, local)]
+        self.assertEqual(len({s.database for s in scopes}), 3)
+        for i, scope in enumerate(scopes):
+            (scope.artifacts / "result.txt").write_text(str(i), encoding="utf-8")
+        reopened = ProjectRegistry(self.root)
+        for i, entry in enumerate((a, b, local)):
+            scope = reopened.open_scope(entry.profile.name, expected_digest=entry.digest)
+            self.assertEqual((scope.artifacts / "result.txt").read_text(), str(i))
+        self.assertIsNone(reopened.selected())
+        self.assertFalse(any(s.database.exists() for s in scopes))
+
+    def test_scoped_profile_cannot_change_without_migration(self):
+        a = self.register(ATLAS)
+        scope = self.registry.open_scope(a.profile.name, expected_digest=a.digest)
+        (scope.artifacts / "keep").write_text("original")
+        with self.assertRaisesRegex(ProjectRegistryError, "explicit migration"):
+            self.registry.register(json.dumps(dict(ATLAS, branch="feat/changed")),
+                                   expected_digest=a.digest)
+        self.assertEqual(self.registry.resolve(a.profile.name, expected_digest=a.digest), a)
+        self.assertEqual((scope.artifacts / "keep").read_text(), "original")
+
+    def test_scope_refuses_unbound_data_and_corrupt_marker(self):
+        a = self.register(ATLAS)
+        root = self.root / "project-data" / "p-dofus-atlas"
+        root.mkdir(parents=True)
+        (root / "unknown").write_text("preserve")
+        with self.assertRaisesRegex(ProjectRegistryError, "not empty"):
+            self.registry.open_scope(a.profile.name, expected_digest=a.digest)
+        self.assertEqual((root / "unknown").read_text(), "preserve")
+        (root / "unknown").unlink()
+        scope = self.registry.open_scope(a.profile.name, expected_digest=a.digest)
+        (scope.root / "identity").write_text("wrong")
+        with self.assertRaisesRegex(ProjectRegistryError, "identity mismatch"):
+            self.registry.open_scope(a.profile.name, expected_digest=a.digest)
+
+    def test_scope_refuses_cross_project_links(self):
+        a = self.register(ATLAS)
+        b = self.register(PYTHON)
+        sa = self.registry.open_scope(a.profile.name, expected_digest=a.digest)
+        sb = self.registry.open_scope(b.profile.name, expected_digest=b.digest)
+        sa.database.write_bytes(b"foreign")
+        try:
+            os.link(sa.database, sb.database)
+        except (OSError, NotImplementedError):
+            self.skipTest("hard links unavailable")
+        with self.assertRaisesRegex(ProjectRegistryError, "single-link"):
+            self.registry.open_scope(b.profile.name, expected_digest=b.digest)
+        sb.database.unlink()
+        self.assertEqual(sa.database.read_bytes(), b"foreign")
+
+    def test_scope_refuses_symlinked_artifacts(self):
+        a = self.register(ATLAS)
+        scope = self.registry.open_scope(a.profile.name, expected_digest=a.digest)
+        scope.artifacts.rmdir()
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        try:
+            scope.artifacts.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks unavailable")
+        with self.assertRaisesRegex(ProjectRegistryError, "symlink"):
+            self.registry.open_scope(a.profile.name, expected_digest=a.digest)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_registry_rejects_symlink_ancestor_before_creating_data(self):
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        alias = self.root.parent / "alias"
+        try:
+            alias.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks unavailable")
+        with self.assertRaisesRegex(ProjectRegistryError, "symlink"):
+            ProjectRegistry(alias / "not-created")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_registry_root_replaced_by_symlink_cannot_mutate_outside(self):
+        entry = self.register(ATLAS)
+        moved = self.root.with_name("original-registry")
+        self.root.rename(moved)
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        try:
+            self.root.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks unavailable")
+        with self.assertRaisesRegex(ProjectRegistryError, "symlink"):
+            self.registry.select(entry.profile.name, expected_digest=entry.digest)
+        self.assertEqual(list(outside.iterdir()), [])
 
 
 if __name__ == "__main__":

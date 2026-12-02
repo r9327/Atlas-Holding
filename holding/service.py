@@ -12,7 +12,7 @@ from pathlib import Path
 import signal
 import threading
 import time
-from typing import Callable, Protocol
+from typing import Callable, Protocol, TYPE_CHECKING
 
 from .autonomy import Mission
 from .engine import HoldingEngine, Tick
@@ -22,6 +22,9 @@ from .resource_guard import ResourceGuard
 from .daemon_lease import LeaseError
 from .state_store import StoreError
 from .worker_router import OperationWorkerRouter
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectRegistry, ProjectScope
 
 
 class AgentUnavailable(RuntimeError):
@@ -37,10 +40,21 @@ class TrustedWorker(Protocol):
 class ServiceSettings:
     database: Path
     idle_seconds: float = 2.0
+    project_scope: ProjectScope | None = None
+
+    @classmethod
+    def for_project(cls, registry: ProjectRegistry, name: str, *, expected_digest: str,
+                    idle_seconds: float = 2.0) -> ServiceSettings:
+        scope = registry.open_scope(name, expected_digest=expected_digest)
+        return cls(scope.database, idle_seconds, scope)
 
     def __post_init__(self):
         if not self.database.is_absolute():
             raise ValueError("The service database path must be absolute")
+        if self.project_scope is not None:
+            self.project_scope.verify()
+            if self.database != self.project_scope.database:
+                raise ValueError("Service requires a matching project scope")
         if not 0.05 <= self.idle_seconds <= 3600:
             raise ValueError("The polling interval must be between 0.05 and 3600 seconds")
 
@@ -65,9 +79,18 @@ class HoldingService:
                  *, online: Callable[[], bool], recovery_git: GitWorktrees | None = None):
         if not callable(worker) or not callable(getattr(worker, "ready", None)):
             raise AgentUnavailable("A trusted worker with a health check is mandatory")
+        if settings.project_scope is not None:
+            if settings.project_scope.profile.kind == "git" and (
+                    recovery_git is None or recovery_git.project_scope != settings.project_scope):
+                raise AgentUnavailable("Scoped service requires a matching Git adapter")
+            if settings.project_scope.profile.kind == "local" and recovery_git is not None:
+                raise AgentUnavailable("Local service cannot enroll a Git adapter")
         self.settings = settings
         self.worker = worker
-        self.engine = HoldingEngine(settings.database, worker, online=online)
+        self.engine = (HoldingEngine(settings.database, worker, online=online)
+                       if settings.project_scope is None else
+                       HoldingEngine(settings.database, worker, online=online,
+                                     _project_scope=settings.project_scope))
         self._stop = threading.Event()
         self._started = False
         self._recovery_git = recovery_git
@@ -85,14 +108,41 @@ class HoldingService:
         self.last_mcp_error: str | None = None
 
     @classmethod
+    def from_local_services(cls, settings: ServiceSettings) -> HoldingService:
+        """Enroll the fixed offline service adapter, with no model or network."""
+        if settings.project_scope is None or settings.project_scope.profile.kind != "local":
+            raise AgentUnavailable("Explicit local project required")
+        from .local_service import LocalDocumentWorker
+
+        class _Unbound:
+            def ready(self):
+                return False
+            def __call__(self, mission):
+                raise AgentUnavailable("Worker not bound")
+
+        service = cls(settings, _Unbound(), online=lambda: False)
+        worker = LocalDocumentWorker(
+            service.engine.store, service.engine.lease,
+            should_stop=lambda: service._stop.is_set() or not service.resource_guard.check().safe)
+        router = OperationWorkerRouter({"document_import": worker})
+        service.worker = service.engine.worker = router
+        service.engine.supported_operations = frozenset({"document_import"})
+        return service
+
+    @classmethod
     def from_local_agent(cls, settings: ServiceSettings, *, program,
                          git: GitWorktrees, health_directory: Path,
-                         online: Callable[[], bool], github_pr_observer=None) -> "HoldingService":
+                         online: Callable[[], bool], github_pr_observer=None,
+                         model_routing=None, observe_model=None) -> "HoldingService":
         """Trusted setup only: bind the fixed local binary to leased Git writes.
 
         The user-onboarded config must choose the binary and repository. A
         roadmap must never choose a process, arguments, or executable path.
         """
+        if git.project_scope != settings.project_scope:
+            raise AgentUnavailable("Git adapter and service settings belong to different projects")
+        if settings.project_scope is not None and health_directory.resolve() != settings.project_scope.root:
+            raise AgentUnavailable("Scoped health directory must be the project root")
         from .executor import AuthorizedGit
         from .process_agent import LocalProcessAgent
         from .code_worker import LocalCodeWorker
@@ -127,7 +177,13 @@ class HoldingService:
                     return True
             return False
 
-        adapter = LocalProcessAgent(program, should_stop=should_stop_agent)
+        try:
+            routing_args = ({} if model_routing is None and observe_model is None else
+                            {"model_routing": model_routing, "observe_model": observe_model})
+            adapter = LocalProcessAgent(program, should_stop=should_stop_agent, **routing_args)
+        except BaseException:
+            service.close()
+            raise
         worker = LocalCodeWorker(authenticated_git, adapter,
                                  health_directory=health_directory,
                                  github_pr_observer=github_pr_observer)
@@ -146,6 +202,8 @@ class HoldingService:
                          response_timeout: float = 3.0,
                          package_pin=None) -> None:
         """Explicit trusted installer hook. Never accepted from a roadmap."""
+        if self.settings.project_scope is not None:
+            raise RuntimeError("Scoped MCP supervision requires project-specific enrollment")
         if self._started or self._mcp_supervisor is not None:
             raise RuntimeError("MCP supervisor must be enrolled before daemon start")
         from .mcp_local_inventory import PinnedLocalPlugin
@@ -197,6 +255,8 @@ class HoldingService:
         control_factory=None, health_probe=None,
     ) -> None:
         """Trusted bootstrap hook; never callable from roadmap/model content."""
+        if self.settings.project_scope is not None:
+            raise RuntimeError("Scoped external Git mutations require project-specific authorization")
         if self._started or self._git is None:
             raise RuntimeError("Git push role must be configured before service start")
         from .sync_worker import GitPushMissionWorker
@@ -217,7 +277,13 @@ class HoldingService:
                 expected_account_id=expected_account_id)
             self.engine.online = self._github_health.online
 
+    def _demand_routing(self) -> bool:
+        return (self.settings.project_scope is not None
+                and isinstance(self.worker, OperationWorkerRouter))
+
     def _available_operations(self) -> frozenset[str] | None:
+        if self._demand_routing():
+            return self.worker.available_operations(demand=self.engine.store.worker_demand())
         provider = getattr(self.worker, 'available_operations', None)
         if not callable(provider):
             return self.engine.supported_operations
@@ -267,11 +333,13 @@ class HoldingService:
         # a health subprocess. The supervisor may boot suspended so its
         # Control Center can later issue Resume without requiring model access.
         suspended = self.engine.store.background_suspended()
-        available = self._available_operations()
-        if not suspended and (
-                available is not None and not available
-                or not self._worker_ready(available)):
-            raise AgentUnavailable("Coding agent unavailable; refusing to claim tasks")
+        # Scoped supervisors can remain available with no healthy model:
+        # only a claimed, authorized mission requires that role.
+        if not suspended and not self._demand_routing():
+            available = self._available_operations()
+            if (available is not None and not available
+                    or not self._worker_ready(available)):
+                raise AgentUnavailable("Coding agent unavailable; refusing to claim tasks")
         quarantined = self.engine.start()
         self._started = True
         # Onboarding provides the exact canonical Git checkout; without it,
@@ -295,12 +363,16 @@ class HoldingService:
         The installation supervisor owns and provisions the secret. It MUST
         enforce native Windows ACLs before passing a key to this method.
         """
+        if self.engine.store.local_resource is not None:
+            raise RuntimeError("Local artifact evidence dashboard contract is not yet available")
         if not self._started or self._dashboard_ipc is not None:
             raise RuntimeError("Dashboard may be enabled once after service start")
         from .dashboard_ipc import DashboardIpcServer
+        scope_args = ({"project_scope": self.settings.project_scope}
+                      if self.settings.project_scope is not None else {})
         server = DashboardIpcServer.for_database(
             self.settings.database, secret=secret, engine_id=engine_id,
-            control_secret=control_secret,
+            control_secret=control_secret, **scope_args,
         )
         try:
             server.start()
@@ -340,6 +412,22 @@ class HoldingService:
         """Cooperative shutdown: no DB operations inside a signal handler."""
         self._stop.set()
 
+    def _maintain_queue(self) -> Tick | None:
+        """Recover/repair on the owning lease without needing an idle model."""
+        try:
+            if self._recovery_git is not None:
+                self._recover_new_interruptions()
+            if self._qa_repair is not None:
+                self._qa_repair.requeue_one()
+            if self.engine.store.local_resource is not None:
+                self.engine.store.recover_local_services(lease_owner=self.engine.lease.owner)
+        except (LeaseError, StoreError) as failure:
+            if isinstance(failure, StoreError) and str(failure) != "DAEMON_LEASE_LOST":
+                raise
+            self._refresh_local_mcp(allowed=False, resources_safe=False)
+            return Tick("LEASE_LOST", None, "Lease lost during recovery or QA repair")
+        return None
+
     def run(self, *, max_ticks: int | None = None) -> Tick:
         if not self._started:
             raise RuntimeError("Call start() before run()")
@@ -354,9 +442,9 @@ class HoldingService:
             # Persistent STOP is never delayed by resource pressure or a dead model.
             if self.engine._stop_requested():
                 result = Tick("STOPPED", None, "Stop requested")
-            elif self.engine.store._paused():
-                # Do not even start health probes or models during Pause.
-                result = Tick("WAIT", None, "Holding paused")
+            elif self.engine.store.background_suspended():
+                # Do not probe a paused, stopped or migration-pending project.
+                result = Tick("WAIT", None, "Holding paused or migration pending")
             else:
                 if self._github_health is not None:
                     try:
@@ -375,29 +463,20 @@ class HoldingService:
                 if not resources.safe:
                     result = Tick("RESOURCE_PRESSURE", None, resources.reason)
                 else:
+                    demand_routing = self._demand_routing()
+                    if demand_routing:
+                        maintenance = self._maintain_queue()
+                        if maintenance is not None:
+                            return maintenance
                     available = self._available_operations()
                     if available is not None:
                         self.engine.supported_operations = available
-                    if ((available is None or available)
-                            and self._worker_ready(available)):
-                        if self._recovery_git is not None:
-                            try:
-                                self._recover_new_interruptions()
-                            except LeaseError:
-                                self._refresh_local_mcp(
-                                    allowed=False, resources_safe=False)
-                                return Tick('LEASE_LOST', None, 'Lease lost during recovery')
-                        # Signed QA FAIL may safely requeue the SAME mission on
-                        # a clean exact-SHA branch. Independent missions continue.
-                        if self._qa_repair is not None:
-                            try:
-                                self._qa_repair.requeue_one()
-                            except (LeaseError, StoreError) as failure:
-                                if isinstance(failure, StoreError) and str(failure) != 'DAEMON_LEASE_LOST':
-                                    raise
-                                self._refresh_local_mcp(
-                                    allowed=False, resources_safe=False)
-                                return Tick('LEASE_LOST', None, 'Lease lost during QA repair')
+                    if demand_routing or ((available is None or available)
+                                          and self._worker_ready(available)):
+                        if not demand_routing:
+                            maintenance = self._maintain_queue()
+                            if maintenance is not None:
+                                return maintenance
                         result = self.engine.tick()
                     else:
                         result = Tick("AGENT_UNAVAILABLE", None,
@@ -451,6 +530,99 @@ class HoldingService:
                         self._started = False
 
     def __enter__(self) -> "HoldingService":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+@dataclass(frozen=True)
+class ProjectTick:
+    project_name: str
+    project_digest: str
+    outcome: Tick
+
+
+class ProjectServicePool:
+    """Fair host-side multiplexing of existing scoped service loops.
+
+    No shared mission DB, grants, worker or second engine. One synchronous
+    tick per project in rotation; local priorities remain the engine's job.
+    The host owns pacing and must close the pool on shutdown.
+    """
+
+    def __init__(self, services: tuple[HoldingService, ...]):
+        if (type(services) is not tuple or not 1 <= len(services) <= 16
+                or any(not isinstance(service, HoldingService) or service._started
+                       or service.settings.project_scope is None for service in services)):
+            raise ValueError("Pool requires 1..16 distinct unstarted scoped services")
+        scopes = tuple(service.settings.project_scope for service in services)
+        if (len({scope.digest for scope in scopes}) != len(scopes)
+                or len({scope.root.parent for scope in scopes}) != 1):
+            raise ValueError("Pool must use one registry with unique project identities")
+        for scope in scopes:
+            scope.verify()
+        self._services = services
+        self._cursor = 0
+        self._blocked: dict[int, Tick] = {}
+        self._closed: set[int] = set()
+        self._lock = threading.Lock()
+        self._stopped = False
+
+    def tick(self) -> ProjectTick:
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("Project pool already dispatching")
+        try:
+            if self._stopped:
+                raise RuntimeError("Project pool is closed")
+            index = self._cursor
+            self._cursor = (index + 1) % len(self._services)
+            service = self._services[index]
+            scope = service.settings.project_scope
+            result = self._blocked.get(index)
+            if result is None:
+                try:
+                    if not service._started:
+                        service.start()
+                    result = service.run(max_ticks=1)
+                    if result.action == "LEASE_LOST":
+                        self._blocked[index] = result
+                        self._retire(index)
+                except LeaseError:
+                    # Before startup this is a transient busy writer. Once
+                    # started, losing the lease means retirement, not replay.
+                    if service._started:
+                        result = Tick("LEASE_LOST", None, "Project writer lost")
+                        self._blocked[index] = result
+                        self._retire(index)
+                    else:
+                        result = Tick("WAIT_FOR_LEASE", None, "Project writer unavailable")
+                except Exception as exc:
+                    # Fail closed for this service, retain its durable state.
+                    result = Tick("BLOCKED", None, "Project runtime: " + type(exc).__name__)
+                    self._blocked[index] = result
+                    self._retire(index)
+            return ProjectTick(scope.profile.name, scope.digest, self._blocked.get(index, result))
+        finally:
+            self._lock.release()
+
+    def _retire(self, index: int) -> None:
+        if index not in self._closed:
+            self._closed.add(index)
+            try:
+                self._services[index].close()
+            except Exception:
+                # No new dispatch on a retired service. A failed teardown
+                # is visible instead of masking the first runtime failure.
+                self._blocked[index] = Tick("BLOCKED", None, "Project runtime teardown failed")
+
+    def close(self) -> None:
+        with self._lock:
+            self._stopped = True
+            for index in range(len(self._services)):
+                self._retire(index)
+
+    def __enter__(self) -> ProjectServicePool:
         return self
 
     def __exit__(self, *exc: object) -> None:

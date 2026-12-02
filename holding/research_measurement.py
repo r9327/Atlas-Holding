@@ -20,7 +20,7 @@ from typing import Any
 
 from .ngspice_adapter import CircuitSimulationRunner
 from .research_workplan import WorkplanView, _validate as validate_workplan
-from .state_store import StateStore
+from .state_store import StateStore, StoreError
 from .schema import RESEARCH_MEASUREMENT_SCHEMA, apply_schema
 
 MAX_CSV_BYTES = 64 * 1024
@@ -164,6 +164,10 @@ class MeasurementComparisonService:
                 or re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
                                 repository) is None):
             raise MeasurementComparisonError("Exact repository required")
+        try:
+            store.require_project_repository(repository)
+        except StoreError as exc:
+            raise MeasurementComparisonError(str(exc)) from exc
         self.store = store
         self.repository = repository
 

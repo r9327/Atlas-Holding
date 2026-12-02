@@ -30,6 +30,7 @@ class ScopedQaDispatcher:
                  max_attempts: int = 3):
         if not 1 <= max_attempts <= 6:
             raise ValueError("QA retry limit must be 1..6")
+        store.require_project_binding(getattr(runner.git, "project_scope", None))
         self.store = store
         self.runner = runner
         self.max_attempts = max_attempts

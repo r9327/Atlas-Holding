@@ -8,7 +8,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import time
+from typing import TYPE_CHECKING
 from .state_store import StateStore
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectRegistry, ProjectScope
+    from .document_folder import FolderImport
 
 
 @dataclass(frozen=True)
@@ -24,8 +29,88 @@ class ControlSnapshot:
 
 
 class ControlPlane:
-    def __init__(self, path: str | Path):
-        self.store = StateStore(path)
+    def __init__(self, path: str | Path, *, _project_scope: ProjectScope | None = None):
+        self.store = (StateStore(path) if _project_scope is None else
+                      StateStore(path, _project_scope=_project_scope))
+        self._project_scope = _project_scope
+        self._project_registry: ProjectRegistry | None = None
+
+    @classmethod
+    def for_project(cls, registry: ProjectRegistry, name: str, *, expected_digest: str) -> ControlPlane:
+        """Trusted local operator entry; explicit identity, never UI selection."""
+        from .project_registry import ProjectRegistry
+        if not isinstance(registry, ProjectRegistry):
+            raise ValueError("trusted project registry required")
+        scope = registry.open_scope(name, expected_digest=expected_digest)
+        control = cls(scope.database, _project_scope=scope)
+        control._project_registry = registry
+        return control
+
+    def import_verified_plan(self, planner_bytes: bytes, operations_text: str, *,
+                             expected_snapshot_sha: str, expected_source_digest: str,
+                             source: str):
+        """Use the existing planner gate against this exact project database."""
+        from .project_mission_gate import import_verified_project_missions
+        from .state_store import StoreError
+        scope = self._project_scope
+        registry = self._project_registry
+        if scope is None or registry is None or scope.profile.repository is None:
+            raise StoreError("Verified Git plan requires an explicit Git project scope")
+        return import_verified_project_missions(
+            registry, planner_bytes, operations_text,
+            expected_profile_digest=scope.digest,
+            expected_snapshot_sha=expected_snapshot_sha,
+            expected_source_digest=expected_source_digest,
+            runtime_repository=scope.profile.repository,
+            source=source, trusted_importer=self.import_roadmap,
+            project_name=scope.profile.name, runtime_profile_digest=scope.digest)
+
+    def import_project_documents(self, *, id_field: str = "id",
+                                 max_files: int | None = None,
+                                 max_total_bytes: int | None = None) -> FolderImport:
+        """Operator-invoked offline service, restricted to a local project's own folders.
+
+        This does not claim or certify a Git mission. A cancelled or failed batch
+        may leave already verified immutable exports for idempotent retry.
+        """
+        from .document_folder import import_document_folder
+        from .project_registry import _registry_lock
+        from .state_store import StoreError
+        scope, registry = self._project_scope, self._project_registry
+        if scope is None or registry is None or scope.profile.kind != "local":
+            raise StoreError("Document service requires an explicit local project")
+        # Revalidate paths and identity before doing any filesystem work.
+        scope = registry.open_scope(scope.profile.name, expected_digest=scope.digest)
+        with _registry_lock(scope.root):
+            if self.store.background_suspended():
+                raise StoreError("Project is paused or stopped")
+            # Avoid multiple SQLite reads per directory entry while still
+            # observing Pause/STOP within 100ms plus the current bounded file.
+            last_check = time.monotonic()
+            stopped = False
+
+            def should_stop() -> bool:
+                nonlocal last_check, stopped
+                now = time.monotonic()
+                if not stopped and now - last_check >= 0.1:
+                    stopped = self.store.background_suspended()
+                    last_check = now
+                return stopped
+
+            limits = {}
+            if max_files is not None:
+                limits["max_files"] = max_files
+            if max_total_bytes is not None:
+                limits["max_total_bytes"] = max_total_bytes
+            result = import_document_folder(
+                scope.workspace, scope.artifacts, id_field=id_field,
+                should_stop=should_stop, **limits)
+            with self.store._transaction():
+                if self.store.background_suspended():
+                    raise StoreError("Project stopped before batch completion was recorded")
+                self.store._event(None, "DOCUMENT_BATCH_EXPORTED",
+                                  f"created:{result.created} reused:{result.reused} bytes:{result.output_bytes}")
+            return result
 
     def close(self) -> None:
         self.store.close()
@@ -195,6 +280,7 @@ class ControlPlane:
     def clear_stop_for_restart(self) -> None:
         """Trusted operator action only: never resume a STOP implicitly."""
         with self.store._transaction():
+            self.store.require_project_activation()
             self.store.db.execute("INSERT INTO settings(key,value) VALUES('stop_requested','0') "
                                   "ON CONFLICT(key) DO UPDATE SET value='0'")
             self.store._event(None, "STOP_RESET")

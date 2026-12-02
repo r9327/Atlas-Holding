@@ -8,12 +8,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import threading
-from typing import Callable, Protocol
+from typing import Callable, Protocol, TYPE_CHECKING
 
 from .autonomy import Mission
 from .daemon_lease import DaemonLease, LeaseError
-from .process_agent import AgentInterrupted
+from .process_agent import AgentInterrupted, AgentModelUnavailable
 from .state_store import StateStore, StoreError
+from .local_service import LocalServiceResult, LocalServiceError, LocalServiceInterrupted, LocalServiceUnavailable
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectScope
 
 
 class Worker(Protocol):
@@ -22,6 +26,10 @@ class Worker(Protocol):
 
 class WorkerDeferred(RuntimeError):
     """A safe precondition is temporarily absent; consume no retry budget."""
+
+
+class WorkerUnavailable(WorkerDeferred):
+    """A trusted role is unavailable, rather than a network wait."""
 
 
 class WorkerInspectionRequired(RuntimeError):
@@ -41,8 +49,10 @@ class Tick:
 
 class HoldingEngine:
     def __init__(self, db_path: str | Path, worker: Worker, *, online: Callable[[], bool],
-                 supported_operations: frozenset[str] | None = None):
-        self.store = StateStore(db_path)
+                 supported_operations: frozenset[str] | None = None,
+                 _project_scope: ProjectScope | None = None):
+        self.store = (StateStore(db_path) if _project_scope is None else
+                      StateStore(db_path, _project_scope=_project_scope))
         self.worker = worker
         self.online = online
         self.supported_operations = supported_operations
@@ -85,6 +95,7 @@ class HoldingEngine:
     def reset_stop(self) -> None:
         """Trusted control-plane only: explicitly clear a persistent stop."""
         with self.store._transaction():
+            self.store.require_project_activation()
             self.store.db.execute("INSERT INTO settings(key,value) VALUES('stop_requested','0') "
                                   "ON CONFLICT(key) DO UPDATE SET value='0'")
             self.store._event(None, 'STOP_RESET')
@@ -105,6 +116,8 @@ class HoldingEngine:
         if self.store.background_suspended():
             return Tick('WAIT', None, 'Holding paused or stopped')
         try:
+            if self.store.local_resource is not None:
+                self.store.recover_local_services(lease_owner=self.lease.owner)
             # A broken network detector must not take down offline coding.
             # Only an actual bool True can authorize external-required work.
             # Offline-only roadmaps must not poll an unrelated network API
@@ -129,12 +142,30 @@ class HoldingEngine:
             raise
         if choice.action != 'RUN' or not choice.mission_id:
             return Tick(choice.action, choice.mission_id, choice.reason)
-        mission = next(m for m in self.store.missions() if m.id == choice.mission_id)
+        mission = self.store.mission(choice.mission_id)
+        if mission is None or mission.state != "RUNNING":
+            raise StoreError("Claimed mission missing or no longer running")
         try:
             # Actual execution must be implemented by a trusted, separately
             # permission-checked adapter. Never execute a raw LLM command here.
             outcome = self.worker(mission)
             self.lease.assert_owned()
+            if self.store.local_resource is not None:
+                if not isinstance(outcome, LocalServiceResult) or outcome.mission_id != mission.id:
+                    raise WorkerBlocked("Local service worker returned no bound artifact result")
+                if not self.store.local_service_authorized(mission.id, lease_owner=self.lease.owner):
+                    raise LocalServiceInterrupted("Local service authorization interrupted")
+                try:
+                    self.store.complete_local_service(outcome, lease_owner=self.lease.owner)
+                except LocalServiceError as exc:
+                    if not self.store.local_service_authorized(mission.id, lease_owner=self.lease.owner):
+                        raise LocalServiceInterrupted("Local service settlement interrupted") from exc
+                    raise
+                except StoreError as exc:
+                    if str(exc) != "DAEMON_LEASE_LOST":
+                        raise LocalServiceInterrupted("Local service settlement needs inspection") from exc
+                    raise
+                return Tick("DONE", mission.id, "Verified pinned document exports")
             from .sync_worker import VerifiedGitHubSync
             if isinstance(outcome, VerifiedGitHubSync):
                 self.store.complete_github_sync_mission(
@@ -147,16 +178,25 @@ class HoldingEngine:
                 raise TypeError('Trusted worker returned an unsupported outcome')
             self.store.checkpoint(
                 mission.id, outcome, lease_owner=self.lease.owner)
+        except (LocalServiceUnavailable, AgentModelUnavailable, WorkerUnavailable) as deferred:
+            try:
+                self.store.defer_running(mission.id, type(deferred).__name__, lease_owner=self.lease.owner)
+            except StoreError as fence:
+                if str(fence) != "DAEMON_LEASE_LOST":
+                    raise
+                self._stop.set()
+                return Tick("LEASE_LOST", mission.id, "Lease lost during worker deferral")
+            return Tick("WAIT_FOR_WORKER", mission.id, str(deferred))
         except WorkerDeferred as deferred:
             self.store.defer_running(
                 mission.id, type(deferred).__name__, lease_owner=self.lease.owner)
             return Tick('WAIT_FOR_NETWORK', mission.id, str(deferred))
-        except WorkerInspectionRequired as uncertain:
+        except (WorkerInspectionRequired, LocalServiceInterrupted) as uncertain:
             self.store.interrupt_running(
                 mission.id, lease_owner=self.lease.owner,
                 reason=str(uncertain))
             return Tick('RECOVERY_REQUIRED', mission.id, str(uncertain))
-        except WorkerBlocked as blocked:
+        except (WorkerBlocked, LocalServiceError) as blocked:
             self.store.block_running(
                 mission.id, str(blocked), lease_owner=self.lease.owner)
             return Tick('BLOCKED', mission.id, str(blocked))

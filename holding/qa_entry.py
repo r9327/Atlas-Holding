@@ -17,7 +17,8 @@ import threading
 
 from .proofs import ProofVerifier
 from .qa_inbox import QaInbox
-from .state_store import StateStore
+from .state_store import StateStore, StoreError
+from .project_registry import ProjectRegistry, ProjectRegistryError, ProjectScope
 
 MAX_KEY_BYTES = 4096
 
@@ -39,9 +40,39 @@ def load_verifier_key(key_file: Path) -> bytes:
     return key
 
 
+def add_project_arguments(parser: argparse.ArgumentParser) -> None:
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--db", type=Path, help="legacy unscoped database")
+    target.add_argument("--registry-root", type=Path, help="existing project registry")
+    parser.add_argument("--project")
+    parser.add_argument("--expected-profile-digest")
+
+
+def resolve_qa_target(parser: argparse.ArgumentParser, args) -> tuple[Path, ProjectScope | None]:
+    if args.registry_root is None:
+        if args.project is not None or args.expected_profile_digest is not None:
+            parser.error("Project identity requires --registry-root")
+        database, scope = args.db, None
+    else:
+        if (not args.registry_root.is_absolute() or not args.registry_root.is_dir()
+                or not args.project or not args.expected_profile_digest):
+            parser.error("Existing absolute registry, project and profile digest required")
+        try:
+            scope = ProjectRegistry(args.registry_root).existing_scope(
+                args.project, expected_digest=args.expected_profile_digest)
+        except (ProjectRegistryError, OSError) as exc:
+            parser.error(f"Invalid trusted project scope: {exc}")
+        if scope.profile.repository is None:
+            parser.error("Git project required for Git certification")
+        database = scope.database
+    if not database.is_absolute() or database.is_symlink() or not database.is_file():
+        parser.error("Existing trusted absolute database required")
+    return database, scope
+
+
 def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="atlas-holding-qa-inbox")
-    parser.add_argument("--db", type=Path, required=True)
+    add_project_arguments(parser)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--key-file", type=Path, required=True)
     parser.add_argument("--poll-seconds", type=float, default=3.0)
@@ -49,9 +80,7 @@ def run(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 0.1 <= args.poll_seconds <= 3600:
         parser.error("--poll-seconds must be between 0.1 and 3600")
-    if (not args.db.is_absolute() or args.db.is_symlink() or
-            not args.db.is_file()):
-        parser.error("--db must be an existing regular absolute database")
+    database, scope = resolve_qa_target(parser, args)
     if (not args.evidence_dir.is_absolute() or args.evidence_dir.is_symlink() or
             not args.evidence_dir.is_dir()):
         parser.error("--evidence-dir must be an existing trusted absolute directory")
@@ -71,7 +100,8 @@ def run(argv: list[str] | None = None) -> int:
             old_handlers[sig] = signal.getsignal(sig)
             signal.signal(sig, shutdown)
     try:
-        with StateStore(args.db) as store:
+        scope_args = {"_project_scope": scope} if scope is not None else {}
+        with StateStore(database, **scope_args) as store:
             inbox = QaInbox(store, verifier)
             while not stop.is_set():
                 summary = inbox.poll()
@@ -81,6 +111,8 @@ def run(argv: list[str] | None = None) -> int:
                 if args.once:
                     return 0
                 stop.wait(args.poll_seconds)
+    except StoreError as exc:
+        parser.error(f"QA state rejected: {exc}")
     finally:
         for sig, handler in old_handlers.items():
             signal.signal(sig, handler)

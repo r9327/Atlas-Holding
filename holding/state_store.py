@@ -14,14 +14,21 @@ import json
 import re
 import sqlite3
 import time
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, TYPE_CHECKING
 
-from .autonomy import Decision, KNOWN_OPERATIONS, Mission, StandingGrant, choose_next
-from .schema import CORE_SCHEMA, apply_schema
+from .autonomy import (Decision, KNOWN_OPERATIONS, LOCAL_OPERATIONS, Mission, StandingGrant,
+                       choose_next, operations_for_resource)
+from .schema import CORE_SCHEMA, LOCAL_SERVICE_SCHEMA, apply_schema
 from .standing_grant import (
     StandingGrantError, authorize_operation, serialize_github_authorization,
     validate_standing_grant_record,
 )
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectScope
+
+_PROJECT_SCOPE_KEY = "project_scope_digest"
+_PROJECT_MIGRATION_KEY = "project_migration_pending"
 
 SHA_RE = re.compile(r"^[a-fA-F0-9]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -47,8 +54,23 @@ class StateStore:
     store objects are safe to compete for a task; only one can acquire it.
     """
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, _project_scope: ProjectScope | None = None):
         self.path = Path(path)
+        self._project_scope = _project_scope
+        if _project_scope is not None:
+            from .project_registry import ProjectScope
+            if not isinstance(_project_scope, ProjectScope) or self.path != _project_scope.database:
+                raise StoreError("Invalid project storage scope")
+            _project_scope.verify()
+        else:
+            # Legacy callers may not initialize an unbound database inside a
+            # reserved project space. The SQLite marker also protects copies.
+            marker = self.path.parent / "identity"
+            if (self.path.name == "state.sqlite"
+                    and self.path.parent.parent.name == "project-data"
+                    and self.path.parent.name.startswith("p-")
+                    and (marker.exists() or marker.is_symlink())):
+                raise StoreError("Scoped database requires an explicit project identity")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(self.path), isolation_level=None, timeout=8)
         try:
@@ -56,17 +78,90 @@ class StateStore:
             self.db.execute("PRAGMA busy_timeout=8000")
             if self.db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise StoreError("SQLite database is invalid or corrupt")
+            # Check ownership before setting WAL or creating any tables.
+            self._verify_project_scope()
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA synchronous=FULL")
-            apply_schema(self.db, CORE_SCHEMA)
-            self.db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('paused', '0')")
+            if self._project_scope is None:
+                apply_schema(self.db, CORE_SCHEMA)
+                self.db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('paused', '0')")
+            else:
+                # The identity and first schema are one durable operation.
+                # A concurrent open must observe the same identity.
+                with self._transaction():
+                    self._verify_project_scope()
+                    apply_schema(self.db, CORE_SCHEMA)
+                    self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
+                                    (_PROJECT_SCOPE_KEY, self._project_scope.digest))
+                    self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('paused','0')")
         except StoreError:
             self.db.close()
             raise
         except sqlite3.DatabaseError as exc:
             self.db.close()
             raise StoreError("SQLite database is invalid or corrupt") from exc
+
+    def _verify_project_scope(self) -> None:
+        settings = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone()
+        row = (self.db.execute("SELECT value FROM settings WHERE key=?", (_PROJECT_SCOPE_KEY,)).fetchone()
+               if settings else None)
+        if self._project_scope is None:
+            if row is not None:
+                raise StoreError("Scoped database requires an explicit project identity")
+            return
+        if row is not None:
+            if row["value"] != self._project_scope.digest:
+                raise StoreError("Database belongs to another project or profile revision")
+        elif self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").fetchone():
+            raise StoreError("Existing database has no project identity; explicit migration required")
+
+    @property
+    def project_scope(self) -> ProjectScope | None:
+        return self._project_scope
+
+    def require_project_binding(self, scope: ProjectScope | None) -> None:
+        """A repository name alone cannot identify a scoped Git runtime."""
+        if self._project_scope != scope:
+            raise StoreError("Adapter and database belong to different project scopes")
+
+    def require_project_repository(self, repo: str) -> None:
+        """Enforce the existing Git mission boundary for scoped stores only."""
+        if self._project_scope is None:
+            return
+        expected = self._project_scope.profile.repository
+        if expected is None:
+            raise StoreError("Local project requires a non-Git service contract")
+        if repo != expected:
+            raise StoreError("Repository differs from project storage scope")
+
+    @property
+    def local_resource(self) -> str | None:
+        scope = self._project_scope
+        return "local:" + scope.digest if scope is not None and scope.profile.kind == "local" else None
+
+    def require_mission_resource(self, resource: str, operation: str) -> None:
+        if self.local_resource is not None:
+            if resource != self.local_resource or operation not in LOCAL_OPERATIONS:
+                raise StoreError("Local project requires a non-Git service contract")
+            return
+        if operation not in KNOWN_OPERATIONS or resource.startswith("local:"):
+            raise StoreError("Local service requires its exact registered project")
+        self.require_project_repository(resource)
+
+    def grant_local_service(self, operations: frozenset[str], *, expires_epoch: int,
+                            enabled: bool = True) -> None:
+        """Trusted operator consent only; roadmap import cannot call this."""
+        resource = self.local_resource
+        if (resource is None or not isinstance(operations, frozenset) or not operations
+                or not operations <= LOCAL_OPERATIONS or type(expires_epoch) is not int
+                or expires_epoch < 0 or type(enabled) is not bool):
+            raise StoreError("Invalid local service grant scope")
+        with self._transaction():
+            self._write_grant_rows(StandingGrant(resource, operations, expires_epoch, enabled))
+            self._event(None, "LOCAL_SERVICE_GRANT_CHANGED", ",".join(sorted(operations)))
 
     def close(self) -> None:
         self.db.close()
@@ -107,11 +202,32 @@ class StateStore:
         )
 
     def missions(self) -> tuple[Mission, ...]:
-        return tuple(self._mission(r) for r in self.db.execute("SELECT * FROM missions ORDER BY id"))
+        missions = tuple(self._mission(r) for r in self.db.execute("SELECT * FROM missions ORDER BY id"))
+        for mission in missions:
+            # Unknown historical unscoped operations are left to the scheduler's
+            # existing BLOCKED decision, but reserved local identities never leak.
+            if self._project_scope is not None or mission.repo.startswith("local:"):
+                self.require_mission_resource(mission.repo, mission.operation)
+        return missions
+
+    def mission(self, mission_id: str) -> Mission | None:
+        """Fetch one exact mission through the existing primary key index."""
+        row = self.db.execute(
+            "SELECT id,repo,operation,dependencies,priority,state,candidate_sha,"
+            "evidence_sha,external_required,product_decision_required,failures_without_progress "
+            "FROM missions WHERE id=?", (mission_id,)).fetchone()
+        if row is None:
+            return None
+        result = self._mission(row)
+        if self._project_scope is not None or result.repo.startswith("local:"):
+            self.require_mission_resource(result.repo, result.operation)
+        return result
 
     def _grants(self) -> tuple[StandingGrant, ...]:
         grouped: dict[tuple[str, int, bool], set[str]] = {}
         for row in self.db.execute("SELECT * FROM grants"):
+            if self._project_scope is not None or row["repo"].startswith("local:"):
+                self.require_mission_resource(row["repo"], row["operation"])
             key = (row["repo"], row["expires_epoch"], bool(row["enabled"]))
             grouped.setdefault(key, set()).add(row["operation"])
         return tuple(StandingGrant(k[0], frozenset(ops), k[1], k[2]) for k, ops in grouped.items())
@@ -120,6 +236,10 @@ class StateStore:
         incoming = tuple(missions)
         if not incoming:
             return
+        for mission in incoming:
+            self.require_project_repository(mission.repo)
+            if isinstance(mission.repo, str) and mission.repo.startswith("local:"):
+                raise StoreError("Local service requires a registered typed roadmap")
         with self._transaction():
             old = self.missions()
             seen = {m.id for m in old}
@@ -161,6 +281,7 @@ class StateStore:
             raise StoreError("Invalid grant scope")
 
     def _write_grant_rows(self, grant: StandingGrant) -> None:
+        self.require_project_activation()
         for operation in sorted(grant.operations):
             self.db.execute(
                 """INSERT INTO grants(repo,operation,expires_epoch,enabled) VALUES(?,?,?,?)
@@ -172,6 +293,7 @@ class StateStore:
     def grant_for_onboarding(self, grant: StandingGrant) -> None:
         """Add operations from trusted setup; never expose this as an LLM tool."""
         self._validate_onboarding_grant(grant)
+        self.require_project_repository(grant.repository)
         with self._transaction():
             self._write_grant_rows(grant)
             self._event(None, "GRANT_CHANGED", f"{grant.repository}: {','.join(sorted(grant.operations))}")
@@ -183,6 +305,7 @@ class StateStore:
         are removed in the same transaction before the new scope becomes visible.
         """
         self._validate_onboarding_grant(grant)
+        self.require_project_repository(grant.repository)
         with self._transaction():
             self.db.execute("DELETE FROM grants WHERE repo=?", (grant.repository,))
             self._write_grant_rows(grant)
@@ -193,6 +316,7 @@ class StateStore:
         if (not isinstance(repo, str) or not REPO_RE.fullmatch(repo)
                 or any(part in {".", ".."} for part in repo.split("/"))):
             raise StoreError("Invalid exact repository")
+        self.require_project_repository(repo)
         with self._transaction():
             self.db.execute("UPDATE grants SET enabled=0 WHERE repo=?", (repo,))
             if self.db.execute(
@@ -209,6 +333,7 @@ class StateStore:
         repository: str, now_epoch: int, lease_owner: str,
     ) -> None:
         """Persist authenticated consent metadata; never stores a GitHub token."""
+        self.require_project_repository(repository)
         try:
             record = validate_standing_grant_record(
                 raw_grant, expected_record_sha256=expected_record_sha256,
@@ -218,6 +343,7 @@ class StateStore:
         except StandingGrantError as exc:
             raise StoreError("Invalid GitHub onboarding grant") from exc
         with self._transaction():
+            self.require_project_activation()
             self._assert_daemon_fence(lease_owner)
             try:
                 self.db.execute(
@@ -246,6 +372,8 @@ class StateStore:
         expected_policy_sha: str, now_epoch: int,
     ) -> tuple[bytes, str]:
         """Revalidate persisted consent and bind a fresh exact-SHA receipt."""
+        self.require_project_repository(repository)
+        self.require_project_activation()
         try:
             row = self.db.execute(
                 "SELECT * FROM github_authorization_grants WHERE repo=?",
@@ -275,8 +403,20 @@ class StateStore:
             raise StoreError("GitHub authorization revalidation failed") from exc
         return receipt, hashlib.sha256(receipt).hexdigest()
 
+    def migration_pending(self) -> bool:
+        if self._project_scope is None:
+            return False
+        return self.db.execute("SELECT 1 FROM settings WHERE key=?",
+                               (_PROJECT_MIGRATION_KEY,)).fetchone() is not None
+
+    def require_project_activation(self) -> None:
+        if self.migration_pending():
+            raise StoreError("Project migration pending explicit cutover")
+
     def set_paused(self, paused: bool) -> None:
         with self._transaction():
+            if not paused:
+                self.require_project_activation()
             self.db.execute("UPDATE settings SET value=? WHERE key='paused'", ("1" if paused else "0",))
             self._event(None, "PAUSED" if paused else "RESUMED")
 
@@ -290,7 +430,7 @@ class StateStore:
         Read inside BEGIN IMMEDIATE when claiming or settling work, so a
         concurrent control-plane STOP cannot interleave with that mutation.
         """
-        if self._paused():
+        if self._paused() or self.migration_pending():
             return True
         row = self.db.execute(
             "SELECT value FROM settings WHERE key='stop_requested'").fetchone()
@@ -310,10 +450,42 @@ class StateStore:
         if row is None or row["owner"] != lease_owner or row["expires_epoch"] <= int(time.time()):
             raise StoreError("DAEMON_LEASE_LOST")
 
+    def worker_demand(self, *, now_epoch: int | None = None) -> frozenset[str]:
+        """Advisory operation set for health probes; never authorizes a claim.
+
+        This projection does not deserialize the full DAG or load a model.
+        The canonical scheduler still checks all invariants under its lease.
+        """
+        if self.background_suspended():
+            return frozenset()
+        now = int(time.time()) if now_epoch is None else now_epoch
+        rows = self.db.execute("""
+            SELECT DISTINCT m.repo,m.operation
+              FROM missions m
+              JOIN grants g ON g.repo=m.repo AND g.operation=m.operation
+             WHERE m.state='READY' AND m.product_decision_required=0
+               AND m.failures_without_progress<3
+               AND g.enabled=1 AND g.expires_epoch>?
+               AND NOT EXISTS (SELECT 1 FROM missions WHERE state='RUNNING')
+               AND NOT EXISTS (
+                 SELECT 1 FROM json_each(m.dependencies) d
+                 LEFT JOIN missions p ON p.id=d.value
+                 WHERE p.id IS NULL OR p.state!='DONE'
+                    OR p.candidate_sha='' OR p.candidate_sha!=p.evidence_sha
+               )
+        """, (now,))
+        operations = set()
+        for row in rows:
+            self.require_mission_resource(row["repo"], row["operation"])
+            operations.add(row["operation"])
+        return frozenset(operations)
+
     def claim_next(self, *, online: bool, now_epoch: int | None = None,
                    lease_owner: str | None = None,
                    supported_operations: frozenset[str] | None = None) -> Decision:
         """Atomically choose and claim one mission; never dispatch an executor here."""
+        if self.local_resource is not None and not lease_owner:
+            raise StoreError("Local service dispatch requires a daemon lease")
         now = int(time.time()) if now_epoch is None else now_epoch
         with self._transaction():
             self._assert_daemon_fence(lease_owner)
@@ -324,6 +496,8 @@ class StateStore:
             choice = choose_next(self.missions(), self._grants(), now_epoch=now, online=online,
                                  supported_operations=supported_operations)
             if choice.action == "RUN" and choice.mission_id:
+                if self._project_scope is not None and not lease_owner:
+                    raise StoreError("Scoped dispatch requires a daemon lease")
                 updated = self.db.execute(
                     "UPDATE missions SET state='RUNNING', updated_at=? WHERE id=? AND state='READY'",
                     (now, choice.mission_id),
@@ -342,9 +516,125 @@ class StateStore:
             raise StoreError(f"Invalid transition for {mission_id}: expected {source}")
         self._event(mission_id, f"{source}_TO_{destination}", reason)
 
+    def local_service_spec(self, mission_id: str) -> str:
+        from .local_service import document_spec
+        mission = self.mission(mission_id)
+        if self.local_resource is None or mission is None or mission.operation not in LOCAL_OPERATIONS:
+            raise StoreError("Expected registered local service mission")
+        row = self.db.execute("SELECT spec_json FROM mission_specs WHERE id=?", (mission_id,)).fetchone()
+        if row is None:
+            raise StoreError("Local service specification missing")
+        document_spec(row[0], mission_id)
+        return row[0]
+
+    def local_service_authorized(self, mission_id: str, *, lease_owner: str) -> bool:
+        if not lease_owner:
+            return False
+        self._assert_daemon_fence(lease_owner)
+        mission = self.mission(mission_id)
+        return bool(self.local_resource and mission is not None
+                    and mission.state == "RUNNING" and not self.background_suspended()
+                    and any(g.allows(mission.repo, mission.operation, int(time.time()))
+                            for g in self._grants()))
+
+    def recover_local_services(self, *, lease_owner: str) -> tuple[str, ...]:
+        """Only immutable, create-only local operations may replay after a crash."""
+        if self.local_resource is None or not lease_owner:
+            raise StoreError("Local recovery requires its project and lease")
+        from .local_service import LocalServiceError
+        # Avoid a writer transaction on every idle tick when no recovery exists.
+        if not self.db.execute("SELECT 1 FROM missions WHERE state='RECOVERY_REQUIRED' "
+                               "AND operation='document_import' LIMIT 1").fetchone():
+            return ()
+        with self._transaction():
+            self._assert_daemon_fence(lease_owner)
+            if self.background_suspended():
+                return ()
+            recovered = []
+            for row in self.db.execute(
+                    "SELECT id FROM missions WHERE state='RECOVERY_REQUIRED' "
+                    "AND operation='document_import' ORDER BY id").fetchall():
+                try:
+                    self.local_service_spec(row["id"])
+                except (StoreError, LocalServiceError):
+                    continue
+                self._transition(row["id"], "RECOVERY_REQUIRED", "READY",
+                                 "Create-only service; retry revalidates every existing export")
+                recovered.append(row["id"])
+            return tuple(recovered)
+
+    def complete_local_service(self, result, *, lease_owner: str) -> None:
+        """Settle only verified on-disk artifact evidence, never a worker's PASS string."""
+        from .local_service import LocalServiceResult, LocalServiceError, verify_document_result, digest_text
+        if not isinstance(result, LocalServiceResult) or not self.local_service_authorized(
+                result.mission_id, lease_owner=lease_owner):
+            raise StoreError("Local service not authorized at settlement")
+        scope = self.project_scope
+        raw = self.local_service_spec(result.mission_id)
+        try:
+            receipt = verify_document_result(
+                scope, raw, result, check_sources=True,
+                should_stop=lambda: not self.local_service_authorized(
+                    result.mission_id, lease_owner=lease_owner))
+        except LocalServiceError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise LocalServiceError("Local artifact verification unavailable") from exc
+        digest = digest_text(receipt)
+        with self._transaction():
+            self._assert_daemon_fence(lease_owner)
+            if (not self.local_service_authorized(result.mission_id, lease_owner=lease_owner)
+                    or self.local_service_spec(result.mission_id) != raw):
+                raise StoreError("Local service authorization or specification changed")
+            apply_schema(self.db, LOCAL_SERVICE_SCHEMA)
+            self.db.execute(
+                "INSERT INTO local_service_receipts VALUES(?,?,?,?,?)",
+                (result.mission_id, result.spec_sha256, digest, receipt, int(time.time())))
+            self._transition(result.mission_id, "RUNNING", "DONE", "verified local artifact:" + digest)
+            self.db.execute(
+                "UPDATE missions SET candidate_sha=?,evidence_sha=?,failures_without_progress=0 WHERE id=?",
+                (digest, digest, result.mission_id))
+
+    def verify_local_prerequisite(self, mission_id: str) -> None:
+        from .local_service import LocalServiceError
+        try:
+            self.local_service_receipt(mission_id)
+        except (StoreError, OSError, ValueError) as exc:
+            raise LocalServiceError("Local prerequisite evidence unavailable: " + mission_id) from exc
+
+    def local_service_receipt(self, mission_id: str) -> dict:
+        from .local_service import LocalServiceResult, verify_document_result, digest_text
+        mission = self.mission(mission_id)
+        if (self.local_resource is None or mission is None or mission.state != "DONE"
+                or not DIGEST_RE.fullmatch(mission.candidate_sha)
+                or mission.candidate_sha != mission.evidence_sha):
+            raise StoreError("No completed local service evidence")
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                               "AND name='local_service_receipts'").fetchone():
+            raise StoreError("Missing local service receipt")
+        row = self.db.execute("SELECT * FROM local_service_receipts WHERE mission_id=?",
+                              (mission_id,)).fetchone()
+        raw_spec = self.local_service_spec(mission_id)
+        if (row is None or row["receipt_sha256"] != mission.candidate_sha
+                or digest_text(row["receipt_json"]) != mission.candidate_sha
+                or row["spec_sha256"] != digest_text(raw_spec)):
+            raise StoreError("Local service receipt is stale or damaged")
+        from .local_service import LocalServiceError
+        try:
+            receipt = json.loads(row["receipt_json"])
+            result = LocalServiceResult(mission_id, row["spec_sha256"],
+                                        tuple(sorted(receipt["exports"].items())))
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise LocalServiceError("Malformed local service receipt") from exc
+        if verify_document_result(self.project_scope, raw_spec, result) != row["receipt_json"]:
+            raise StoreError("Local service receipt does not match artifacts")
+        return {"receipt_sha256": mission.candidate_sha, **receipt}
+
     def checkpoint(self, mission_id: str, candidate_sha: str, *,
                    lease_owner: str | None = None) -> None:
         """Store a code checkpoint. A checkpoint is NOT Doctor/CI verification."""
+        if self.local_resource is not None:
+            raise StoreError("Local service requires verified artifact evidence, not Git SHA")
         if not SHA_RE.fullmatch(candidate_sha):
             raise StoreError("Candidate SHA must be a real Git SHA-1 object ID")
         with self._transaction():
@@ -466,6 +756,8 @@ class StateStore:
     def acknowledge_recovery(self, mission_id: str, *, safe_worktree_confirmed: bool,
                              lease_owner: str | None = None) -> None:
         """Must be called by a Git/worktree repair service, never by the LLM."""
+        if self.local_resource is not None:
+            raise StoreError("Local service requires its own replay contract")
         if not safe_worktree_confirmed:
             raise StoreError("Worktree inspection has not succeeded")
         with self._transaction():
@@ -478,6 +770,8 @@ class StateStore:
 
         Does NOT accept a Doctor PASS, and cannot transition to DONE.
         """
+        if self.local_resource is not None:
+            raise StoreError("Local service cannot recover a Git commit")
         if not SHA_RE.fullmatch(candidate_sha):
             raise StoreError("Invalid recovered Git SHA")
         with self._transaction():
@@ -557,11 +851,14 @@ class StateStore:
         ).fetchone()
         return None if row is None else dict(row)
 
-    @staticmethod
     def _validate_sync_identity(
-        operation: str, repo: str, branch: str, candidate_sha: str,
+        self, operation: str, repo: str, branch: str, candidate_sha: str,
         idempotency_key: str,
     ) -> None:
+        # Legacy authorization receipts and privileged brokers bind a repository,
+        # not a project digest. Even two projects of the same repository must
+        # not share that authority. Reject before reading or writing a journal.
+        self.require_project_binding(None)
         if (operation not in SYNC_OPERATIONS
                 or not isinstance(repo, str) or not REPO_RE.fullmatch(repo)
                 or any(part in {".", ".."} for part in repo.split("/"))

@@ -35,20 +35,16 @@ class ProjectPlanBinding:
     deferred_lots: tuple[str, ...] = ()
 
 
-def bind_selected_project_plan(
+def _verified_project_plan(
     registry: ProjectRegistry,
     raw: bytes,
     *,
     expected_profile_digest: str,
     expected_snapshot_sha: str,
     expected_source_digest: str,
-) -> ProjectPlanBinding:
-    """Verify current selection has NOT changed since the user selected it.
-
-    The repository is obtained only from the trusted profile, never from
-    untrusted plan contents. Even if a roadmap is otherwise valid, a plan for
-    another repository must be refused rather than silently switching tasks.
-    """
+    project_name: str | None = None,
+) -> tuple[ProjectPlanBinding, RoadmapPlan]:
+    """Bind and validate once; the mission gate consumes the same verified DAG."""
     if not isinstance(registry, ProjectRegistry):
         raise ProjectPlanBindingError("trusted project registry required")
     if (not isinstance(expected_profile_digest, str) or
@@ -56,13 +52,16 @@ def bind_selected_project_plan(
             any(c not in "0123456789abcdef" for c in expected_profile_digest)):
         raise ProjectPlanBindingError("invalid selected project digest")
     try:
-        entry = registry.selected()
+        entry = (registry.selected() if project_name is None else
+                 registry.resolve(project_name, expected_digest=expected_profile_digest))
     except (ProjectRegistryError, OSError) as exc:
-        raise ProjectPlanBindingError("selected profile cannot be verified") from exc
+        raise ProjectPlanBindingError("project profile cannot be verified") from exc
     if entry is None:
         raise ProjectPlanBindingError("no project explicitly selected")
     if entry.digest != expected_profile_digest:
         raise ProjectPlanBindingError("selected project changed after approval")
+    if entry.profile.repository is None or entry.profile.branch is None:
+        raise ProjectPlanBindingError("local project has no Git roadmap capability")
     try:
         plan: RoadmapPlan = validate_roadmap_plan(
             raw,
@@ -72,7 +71,7 @@ def bind_selected_project_plan(
         )
     except RoadmapContractError as exc:
         raise ProjectPlanBindingError("roadmap rejected for selected project") from exc
-    return ProjectPlanBinding(
+    binding = ProjectPlanBinding(
         profile_name=entry.profile.name,
         profile_digest=entry.digest,
         repository=entry.profile.repository,
@@ -85,3 +84,40 @@ def bind_selected_project_plan(
         importable_lots=plan.importable_lot_ids(),
         deferred_lots=plan.deferred_lot_ids(),
     )
+    return binding, plan
+
+
+def bind_selected_project_plan(
+    registry: ProjectRegistry,
+    raw: bytes,
+    *,
+    expected_profile_digest: str,
+    expected_snapshot_sha: str,
+    expected_source_digest: str,
+) -> ProjectPlanBinding:
+    """Legacy operator/UI selection must remain unchanged after approval."""
+    binding, _ = _verified_project_plan(
+        registry, raw, expected_profile_digest=expected_profile_digest,
+        expected_snapshot_sha=expected_snapshot_sha,
+        expected_source_digest=expected_source_digest)
+    return binding
+
+
+def bind_named_project_plan(
+    registry: ProjectRegistry,
+    raw: bytes,
+    *,
+    project_name: str,
+    expected_profile_digest: str,
+    expected_snapshot_sha: str,
+    expected_source_digest: str,
+) -> ProjectPlanBinding:
+    """Resolve an explicitly named Git project without touching UI selection."""
+    if not isinstance(project_name, str) or not project_name:
+        raise ProjectPlanBindingError("explicit project identity required")
+    binding, _ = _verified_project_plan(
+        registry, raw, project_name=project_name,
+        expected_profile_digest=expected_profile_digest,
+        expected_snapshot_sha=expected_snapshot_sha,
+        expected_source_digest=expected_source_digest)
+    return binding

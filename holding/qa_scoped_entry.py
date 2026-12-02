@@ -14,6 +14,7 @@ import signal
 import threading
 
 from .qa_dispatch import ScopedQaDispatcher
+from .qa_entry import add_project_arguments, resolve_qa_target
 
 from .git_worktree import GitWorktrees, GitSafetyError
 from .qa_scoped import ScopedDoctorRunner, ScopedQaError
@@ -22,10 +23,10 @@ from .state_store import StateStore, StoreError
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="atlas-holding-qa-scoped")
-    parser.add_argument("--db", required=True, type=Path)
-    parser.add_argument("--canonical-root", required=True, type=Path)
-    parser.add_argument("--workspace", required=True, type=Path)
-    parser.add_argument("--repository", required=True)
+    add_project_arguments(parser)
+    parser.add_argument("--canonical-root", type=Path)
+    parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--repository")
     parser.add_argument("--interpreter", required=True, type=Path)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--mission", help="Run scoped QA for one pending mission")
@@ -36,19 +37,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--poll-seconds", type=float, default=5.0)
     parser.add_argument("--timeout-seconds", type=int, default=900)
     args = parser.parse_args(argv)
-    if any(not path.is_absolute() for path in (
-            args.db, args.canonical_root, args.workspace, args.interpreter)):
+    database, scope = resolve_qa_target(parser, args)
+    if not args.interpreter.is_absolute():
         parser.error("All local filesystem paths must be absolute")
-    if args.db.is_symlink() or not args.db.is_file():
-        parser.error("Refusing a missing or linked mission database")
+    if scope is None:
+        if (args.canonical_root is None or args.workspace is None or not args.repository
+                or not args.canonical_root.is_absolute() or not args.workspace.is_absolute()):
+            parser.error("Legacy QA requires explicit repository and absolute Git paths")
+    elif any(value is not None for value in (args.canonical_root, args.workspace, args.repository)):
+        parser.error("Scoped QA cannot override the registered Git paths or repository")
+    elif "doctor" not in scope.profile.adapters:
+        parser.error("Project has no declared Doctor adapter")
     if not 0.25 <= args.poll_seconds <= 3600:
         parser.error("Poll interval must be 0.25..3600 seconds")
     try:
-        git = GitWorktrees(args.canonical_root, args.workspace, args.repository)
+        git = (GitWorktrees(args.canonical_root, args.workspace, args.repository)
+               if scope is None else GitWorktrees.for_project(scope))
         git.inspect_canonical()
         runner = ScopedDoctorRunner(
             git, args.interpreter, timeout_seconds=args.timeout_seconds)
-        with StateStore(args.db) as store:
+        scope_args = {"_project_scope": scope} if scope is not None else {}
+        with StateStore(database, **scope_args) as store:
             if not args.watch:
                 result = runner.run_pending(store, args.mission)
                 print(json.dumps(asdict(result), sort_keys=True, separators=(",", ":")))

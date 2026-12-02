@@ -12,7 +12,7 @@ import re
 import sqlite3
 import time
 
-from .autonomy import FORBIDDEN_OPERATIONS, KNOWN_OPERATIONS, StandingGrant
+from .autonomy import FORBIDDEN_OPERATIONS, operations_for_resource, StandingGrant
 from .state_store import StateStore, StoreError
 
 _MISSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
@@ -74,7 +74,7 @@ def inspect_mission_in_connection(
     granted = any(g.allows(mission.repo, mission.operation, now_epoch)
                   for g in grants)
     permission = "SCOPED_GRANT_PRESENT" if granted else "MISSING_OR_EXPIRED"
-    if mission.operation in FORBIDDEN_OPERATIONS or mission.operation not in KNOWN_OPERATIONS:
+    if mission.operation in FORBIDDEN_OPERATIONS or mission.operation not in operations_for_resource(mission.repo):
         blockers.append("UNSUPPORTED_OPERATION")
     if not granted:
         blockers.append("NO_ACTIVE_SCOPED_GRANT")

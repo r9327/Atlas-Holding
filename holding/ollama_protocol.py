@@ -49,8 +49,26 @@ def _config(path: Path) -> dict:
     if not path.is_absolute() or not path.is_file() or path.is_symlink() or path.stat().st_size > 8192:
         raise AdapterError('Configuration file must be an absolute pinned regular file')
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, UnicodeError, ValueError) as exc:
+        with path.open('rb') as stream:
+            raw = stream.read(8193)
+    except OSError as exc:
+        raise AdapterError('Invalid local model configuration') from exc
+    return decode_model_config(raw)
+
+
+def decode_model_config(raw: bytes) -> dict:
+    if type(raw) is not bytes or not 1 <= len(raw) <= 8192:
+        raise AdapterError('Invalid local model configuration size')
+    try:
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError('Duplicate model config key')
+                result[key] = value
+            return result
+        data = json.loads(raw, object_pairs_hook=unique)
+    except (UnicodeError, ValueError, RecursionError) as exc:
         raise AdapterError('Invalid local model configuration') from exc
     if not isinstance(data, dict) or set(data) != {'schema', 'model', 'digest', 'num_ctx', 'timeout'}:
         raise AdapterError('Unknown model configuration fields')
@@ -94,11 +112,11 @@ def _installed_model(config: dict) -> dict:
     models = tags.get('models')
     if not isinstance(models, list):
         raise AdapterError('Local model inventory missing')
-    for entry in models:
-        if (isinstance(entry, dict) and entry.get('name') == config['model'] and
-                entry.get('digest') == config['digest']):
-            return entry
-    raise AdapterError('Pinned local model not installed or digest changed')
+    matches = [entry for entry in models if isinstance(entry, dict)
+               and entry.get('name') == config['model']]
+    if len(matches) != 1 or matches[0].get('digest') != config['digest']:
+        raise AdapterError('Pinned local model not installed or digest changed')
+    return matches[0]
 
 
 def _snapshot(root: Path, *, keywords=()) -> list[dict]:

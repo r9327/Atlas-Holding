@@ -31,8 +31,7 @@ class RecoveryCoordinator:
 
     def recover(self, mission_id: str) -> RecoveryOutcome:
         self.lease.assert_owned()
-        jobs = {mission.id: mission for mission in self.store.missions()}
-        mission = jobs.get(mission_id)
+        mission = self.store.mission(mission_id)
         if mission is None or mission.repo != self.git.repository:
             raise StoreError("Unknown or foreign recovery mission")
         if mission.state != "RECOVERY_REQUIRED":

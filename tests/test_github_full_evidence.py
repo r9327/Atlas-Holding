@@ -156,6 +156,7 @@ class ApiObservationTests(unittest.TestCase):
         client = _MockGitHub(fixtures())
         result = observe_full_pr(client, 230, now=NOW)
         self.assertEqual(result.candidate_sha, SHA)
+        self.assertEqual(result.head_branch, "fix/230")
         self.assertEqual(sum(route.startswith("contents/") for route in client.queried),
                          2 * len(_PROTECTED_SOURCES))
         self.assertEqual(len([r for r in client.queried if r.startswith("actions/runs/")]), 1)

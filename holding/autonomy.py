@@ -5,6 +5,7 @@ the eventual executor independently checks the grant, SHA and worktree.
 """
 from __future__ import annotations
 from dataclasses import dataclass
+import re
 from typing import Iterable
 
 FORBIDDEN_OPERATIONS = frozenset({
@@ -16,6 +17,21 @@ KNOWN_OPERATIONS = frozenset({
     "plan", "code", "local_test", "commit", "push", "open_pr",
     "ready_for_review", "read_ci", "merge",
 })
+LOCAL_OPERATIONS = frozenset({"document_import"})
+MISSION_OPERATIONS = KNOWN_OPERATIONS | LOCAL_OPERATIONS
+_LOCAL_RESOURCE = re.compile(r"local:[0-9a-f]{64}")
+
+
+def operations_for_resource(resource: str) -> frozenset[str]:
+    if not isinstance(resource, str):
+        return frozenset()
+    if _LOCAL_RESOURCE.fullmatch(resource):
+        return LOCAL_OPERATIONS
+    if resource.startswith("local:"):
+        return frozenset()
+    return KNOWN_OPERATIONS
+
+
 TERMINAL = frozenset({"DONE", "CANCELLED"})
 
 
@@ -31,7 +47,7 @@ class StandingGrant:
             self.enabled
             and self.repository == repo
             and now_epoch < self.expires_epoch
-            and operation in KNOWN_OPERATIONS
+            and operation in operations_for_resource(repo)
             and operation not in FORBIDDEN_OPERATIONS
             and operation in self.operations
         )
@@ -119,7 +135,7 @@ def choose_next(
     decisions = []
     grants = tuple(grants)
     for job in ready:
-        if job.operation in FORBIDDEN_OPERATIONS or job.operation not in KNOWN_OPERATIONS:
+        if job.operation in FORBIDDEN_OPERATIONS or job.operation not in operations_for_resource(job.repo):
             blocked.append(Decision("BLOCKED", job.id, "Forbidden or unknown operation"))
             continue
         if job.failures_without_progress >= retry_limit:

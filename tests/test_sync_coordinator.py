@@ -288,6 +288,63 @@ class SyncCoordinatorTests(unittest.TestCase):
         self.assertEqual(result.status, "SUCCEEDED")
         self.assertEqual(control.calls, 1)
 
+    def test_scoped_journal_and_coordinator_refuse_legacy_authority(self):
+        from unittest.mock import Mock
+        from holding.project_registry import ProjectRegistry
+        registry = ProjectRegistry(self.root / "registry")
+        for profile in (
+            {"schema": "project-profile/v1", "name": "first",
+             "repository": REPO, "branch": "feat/first",
+             "checkout_dir": "first-worktree", "commands": {"test": ["python", "-m", "unittest"]},
+             "adapters": []},
+            {"schema": "project-profile/v2", "kind": "local",
+             "name": "local", "workspace_dir": "local-data"},
+        ):
+            entry = registry.register(json.dumps(profile))
+            scope = registry.open_scope(entry.profile.name, expected_digest=entry.digest)
+            scoped = StateStore(scope.database, _project_scope=scope)
+            self.addCleanup(scoped.close)
+            control = Mock()
+            operation = "github.pr_ready"
+            receipt, digest = self.authorization(operation)
+            for repo, branch in ((REPO, BRANCH), ("other/repo", BRANCH)):
+                identity = dict(operation=operation, repo=repo, branch=branch, candidate_sha=SHA)
+                with self.assertRaisesRegex(StoreError, "different project scopes"):
+                    scoped.sync_attempts(**identity)
+                with self.assertRaisesRegex(StoreError, "different project scopes"):
+                    scoped.sync_recovery_context(**identity, attempt=1)
+                with self.assertRaisesRegex(StoreError, "different project scopes"):
+                    scoped.begin_sync_attempt(**identity, attempt=1, idempotency_key="c"*64,
+                                              updated_epoch=NOW, lease_owner=self.lease.owner)
+                with self.assertRaisesRegex(StoreError, "different project scopes"):
+                    scoped.finish_sync_attempt(**identity, attempt=1, idempotency_key="c"*64,
+                                               status="SUCCEEDED", retryable=False,
+                                               updated_epoch=NOW, lease_owner=self.lease.owner)
+                with self.assertRaisesRegex(StoreError, "different project scopes"):
+                    coordinate_github_mutation(
+                        scoped, control, receipt, expected_receipt_sha256=digest,
+                        expected_account_id="github:r9327", expected_policy_sha=POLICY_SHA,
+                        repository=repo, operation=operation, branch=branch,
+                        candidate_sha=SHA, pr_number=42, now_epoch=NOW,
+                        lease_owner=self.lease.owner)
+            control.assert_not_called()
+            self.assertEqual(control.mock_calls, [])
+
+    def test_legacy_merge_refuses_generic_or_wrong_branch_full(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        for changes in ({"contract_digest": "d"*64},
+                        {"independent_check_ids": (7,)},
+                        {"head_branch": "holding/other"}):
+            control = FakeControl("github.merge")
+            control.observe_full = Mock(return_value=replace(
+                FullEvidence(REPO, 42, SHA, 77, 88), **changes))
+            with self.assertRaises(GitHubEvidenceError):
+                self.coordinate("github.merge", control)
+            self.assertEqual(control.calls, 0)
+            self.assertEqual(self.store.sync_attempts(
+                operation="github.merge", repo=REPO, branch=BRANCH, candidate_sha=SHA), ())
+
     def test_push_waits_for_separate_git_divergence_proof(self):
         control = FakeControl("github.push")
         result = self.coordinate("github.push", control)

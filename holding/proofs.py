@@ -15,6 +15,7 @@ from typing import Callable
 import re
 
 from .schema import SIGNED_PROOF_SCHEMA, apply_schema
+from .project_profile import ProjectProfile
 
 SHA = re.compile(r"^[a-f0-9]{40}$")
 NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}$")
@@ -22,6 +23,26 @@ NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}$")
 
 class ProofError(ValueError):
     pass
+
+
+def receipt_name(mission_id: str, candidate_sha: str, *,
+                 project: ProjectProfile | None = None) -> str:
+    """Stable routing only; the signed payload remains authoritative."""
+    if not isinstance(mission_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", mission_id):
+        raise ValueError("Invalid QA mission identifier")
+    if not isinstance(candidate_sha, str) or not SHA.fullmatch(candidate_sha):
+        raise ValueError("QA receipt requires an exact lowercase Git SHA")
+    identity = mission_id if project is None else project.digest + ":" + mission_id
+    return f"qa-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:20]}-{candidate_sha}.json"
+
+
+def project_evidence_identity(project: ProjectProfile, mission_id: str) -> dict[str, str]:
+    branch = project.mission_branch(mission_id)
+    identity = {"project_digest": project.digest, "repository": project.repository,
+                "branch": branch}
+    if project.certification is not None:
+        identity["certification_digest"] = project.certification.digest
+    return identity
 
 
 @dataclass(frozen=True)
@@ -49,7 +70,8 @@ class ProofVerifier:
         self.__key = secret
 
     def verify(self, receipt_name: str, *, mission_id: str, sha: str,
-               should_stop: Callable[[], bool] | None = None) -> VerifiedProof:
+               should_stop: Callable[[], bool] | None = None,
+               project: ProjectProfile | None = None) -> VerifiedProof:
         if should_stop is not None and should_stop():
             raise ProofError("Evidence verification interrupted by controller")
         if not NAME.fullmatch(receipt_name) or not SHA.fullmatch(sha):
@@ -70,11 +92,20 @@ class ProofVerifier:
         if not isinstance(envelope, dict) or set(envelope) != {"payload", "mac"}:
             raise ProofError("Unsupported evidence envelope")
         payload = envelope["payload"]
-        if not isinstance(payload, dict) or set(payload) != {
-            "schema", "mission_id", "sha", "verdict", "runner", "artifact", "artifact_sha256"
-        }:
-            raise ProofError("Invalid evidence fields")
-        if (type(payload["schema"]) is not int or payload["schema"] != 1
+        fields = {"schema", "mission_id", "sha", "verdict", "runner", "artifact", "artifact_sha256"}
+        identity = {}
+        if project is not None:
+            try:
+                identity = project_evidence_identity(project, mission_id)
+            except ValueError as exc:
+                raise ProofError("Invalid scoped evidence identity") from exc
+            fields.update(identity)
+        if not isinstance(payload, dict) or set(payload) != fields:
+            raise ProofError("Project-bound signed evidence required" if project is not None
+                             else "Invalid evidence fields")
+        if any(payload[field] != expected for field, expected in identity.items()):
+            raise ProofError("Evidence belongs to another project or branch")
+        if (type(payload["schema"]) is not int or payload["schema"] != (2 if project is not None else 1)
                 or payload["mission_id"] != mission_id
                 or payload["sha"] != sha
                 or payload["verdict"] not in ("PASS", "FAIL")
@@ -120,6 +151,8 @@ class ProofVerifier:
         verifier secret or direct SQLite access to an LLM or code worker.
         """
         from .state_store import StoreError
+        scope = store.project_scope
+        project = scope.profile if scope is not None else None
         if store.background_suspended():
             raise StoreError("Holding paused or stopped; signed QA settlement deferred")
         row = store.db.execute(
@@ -133,7 +166,7 @@ class ProofVerifier:
         # a slow disk can prevent Pause/STOP for an unbounded time.
         proof = self.verify(
             receipt_name, mission_id=mission_id, sha=candidate_sha,
-            should_stop=store.background_suspended)
+            should_stop=store.background_suspended, project=project)
         if proof.verdict == "PASS" and proof.runner != "github_certification":
             raise ProofError("A local Doctor PASS is advisory, not final certification")
         with store._transaction():

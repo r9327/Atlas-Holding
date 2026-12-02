@@ -172,6 +172,43 @@ class PrivilegedWorkerTests(unittest.TestCase):
         self.assertEqual(response["status"], "ERROR")
         self.assertEqual(calls, [])
 
+    def test_client_worker_wire_roundtrip_and_unsupported_authority(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from holding.github_broker_protocol import GitHubBrokerProcessControl, BrokerGitPushControl
+        from holding.github_full_evidence import GitHubEvidenceError
+        transport = FakeTransport()
+        git = FakeGitControl()
+        # Exercise the actual client serializer and actual worker parser, not
+        # a separately maintained fake wire shape.
+        client = object.__new__(GitHubBrokerProcessControl)
+        def invoke(action, payload, *, mutation):
+            response = json.loads(handle_request(
+                request(action, payload), transport, git_control_factory=lambda _: git))
+            self.assertEqual(response["status"], "OK", response)
+            return response["result"]
+        with patch.object(client, "_invoke", side_effect=invoke):
+            intent = GitHubMutationIntent("github.pr_ready", REPO, BRANCH, SHA, 42, "c"*64, None)
+            client.mutate(intent, KEY)
+            self.assertEqual(transport.calls[-1][1], intent)
+            push = GitHubMutationIntent("github.push", REPO, BRANCH, SHA, None, "c"*64, None)
+            BrokerGitPushControl(client, "source-1").push(push, KEY)
+            self.assertEqual(git.calls[-1][1], push)
+            self.assertEqual(client.observe_full(REPO, 42), FullEvidence(REPO, 42, SHA, 77, 88))
+            before = len(git.calls)
+            with self.assertRaises(MutationFailure) as raised:
+                BrokerGitPushControl(client, "source-1").push(
+                    replace(push, remote_main_head="d"*40), KEY)
+            self.assertTrue(raised.exception.outcome_known)
+            self.assertEqual(len(git.calls), before)
+        with patch.object(client, "_invoke", return_value={
+                "repository": REPO, "pr_number": 42, "candidate_sha": SHA,
+                "run_id": 77, "job_id": 88, "status": "FULL_VERIFIED_BY_GITHUB",
+                "head_branch": BRANCH, "contract_digest": "d"*64,
+                "independent_check_ids": [7]}):
+            with self.assertRaises(GitHubEvidenceError):
+                client.observe_full(REPO, 42)
+
     def test_tampered_request_id_never_executes(self):
         transport = FakeTransport()
         value = json.loads(request(

@@ -12,9 +12,9 @@ from collections.abc import Callable
 import json
 from typing import Any
 
-from .project_plan_binding import bind_selected_project_plan, ProjectPlanBindingError
+from .project_plan_binding import _verified_project_plan
 from .project_registry import ProjectRegistry, _registry_lock
-from .roadmap_contract import MAX_ROADMAP_BYTES, validate_roadmap_plan
+from .roadmap_contract import MAX_ROADMAP_BYTES
 
 
 class ProjectMissionGateError(ValueError):
@@ -46,6 +46,8 @@ def import_verified_project_missions(
     runtime_repository: str,
     source: str,
     trusted_importer: Callable[..., object],
+    project_name: str | None = None,
+    runtime_profile_digest: str | None = None,
 ) -> object:
     """Import through the genuine engine importer, only after strict binding.
 
@@ -56,6 +58,10 @@ def import_verified_project_missions(
         raise ProjectMissionGateError("trusted runtime repository required")
     if not callable(trusted_importer):
         raise ProjectMissionGateError("trusted mission importer is required")
+    if project_name is not None or runtime_profile_digest is not None:
+        if (not isinstance(project_name, str) or not project_name
+                or runtime_profile_digest != expected_profile_digest):
+            raise ProjectMissionGateError("runtime project identity differs from approved profile")
     if not isinstance(source, str) or not source.strip() or len(source) > 500:
         raise ProjectMissionGateError("mission source provenance required")
     if not isinstance(operations_text, str):
@@ -82,11 +88,12 @@ def import_verified_project_missions(
         raise ProjectMissionGateError("operational task limit exceeded")
 
     with _registry_lock(registry.directory):
-        binding = bind_selected_project_plan(
+        binding, plan = _verified_project_plan(
             registry, planner_bytes,
             expected_profile_digest=expected_profile_digest,
             expected_snapshot_sha=expected_snapshot_sha,
             expected_source_digest=expected_source_digest,
+            project_name=project_name,
         )
         if document["repo"] != binding.repository:
             raise ProjectMissionGateError("operational roadmap targets another project")
@@ -94,12 +101,6 @@ def import_verified_project_missions(
         # installed engine, whose canonical root and Git grants are pinned.
         if binding.repository != runtime_repository:
             raise ProjectMissionGateError("selected project differs from installed engine repository")
-        plan = validate_roadmap_plan(
-            planner_bytes,
-            expected_repository=binding.repository,
-            expected_snapshot_sha=binding.snapshot_sha,
-            expected_source_digest=binding.source_digest,
-        )
         # The operational text is still untrusted: it may not invent or alter
         # the product goal authenticated by the exact-source planner plan.
         if document.get("project_goal") != plan.project_goal:

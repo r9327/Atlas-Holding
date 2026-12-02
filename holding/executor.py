@@ -16,6 +16,8 @@ class AuthorizedGit:
     """
 
     def __init__(self, store: StateStore, git: GitWorktrees, lease: DaemonLease):
+        if store.project_scope != git.project_scope:
+            raise GitSafetyError("Git adapter and state store belong to different project scopes")
         self.store = store
         self.git = git
         self.lease = lease
@@ -23,10 +25,9 @@ class AuthorizedGit:
 
     def _require(self, mission_id: str, *operations: str) -> None:
         self.lease.assert_owned()
-        rows = [job for job in self.store.missions() if job.id == mission_id]
-        if len(rows) != 1 or rows[0].state != 'RUNNING':
+        job = self.store.mission(mission_id)
+        if job is None or job.state != 'RUNNING':
             raise GitSafetyError('A claimed RUNNING mission is required')
-        job = rows[0]
         if job.repo != self.git.repository:
             raise GitSafetyError('Mission repository differs from canonical Git repository')
         if self.store.background_suspended():
