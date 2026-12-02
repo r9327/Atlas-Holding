@@ -101,10 +101,13 @@ class GitHubProofIssuer:
                 "Trusted OS separation and ACLs have not been verified",
                 code="OS_ISOLATION_UNVERIFIED",
             )
-        full = observe_full_pr(self.client, pr_number)
+        contract = self.project.certification if self.project is not None else None
+        full = (observe_full_pr(self.client, pr_number, contract=contract) if contract else
+                observe_full_pr(self.client, pr_number))
         if (full.repository != self.client.repo or full.pr_number != pr_number
                 or full.status != "FULL_VERIFIED_BY_GITHUB"
-                or full.candidate_sha != expected_sha):
+                or full.candidate_sha != expected_sha
+                or full.contract_digest != (contract.digest if contract else None)):
             raise GitHubEvidenceError("Independent GitHub identity or SHA mismatch")
         identity = {}
         if self.project is not None:

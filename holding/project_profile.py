@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 SCHEMA = "project-profile/v1"
 LOCAL_SCHEMA = "project-profile/v2"
+CERTIFIED_SCHEMA = "project-profile/v3"
 _ID = re.compile(r"[a-z][a-z0-9-]{1,47}\Z", re.ASCII)
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z", re.ASCII)
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z", re.ASCII)
@@ -62,6 +63,65 @@ def _safe_commands(raw: object) -> tuple[tuple[str, tuple[str, ...]], ...]:
 
 
 @dataclass(frozen=True, slots=True)
+class GitCertificationContract:
+    """Operator-pinned independent CI policy; never an execution grant."""
+
+    workflow: str
+    job: str
+    required_steps: tuple[str, ...]
+    required_checks: tuple[str, ...]
+    protected_blobs: tuple[tuple[str, str], ...]
+
+    @classmethod
+    def parse(cls, raw: object) -> "GitCertificationContract":
+        if not isinstance(raw, dict) or set(raw) != {
+            "workflow", "job", "required_steps", "required_checks", "protected_blobs"
+        }:
+            raise InvalidProjectProfile("invalid certification contract fields")
+        workflow = raw["workflow"]
+        if not isinstance(workflow, str) or not re.fullmatch(
+                r"\.github/workflows/[A-Za-z0-9_-]+\.ya?ml", workflow):
+            raise InvalidProjectProfile("invalid certification workflow")
+        def valid_name(name: object) -> bool:
+            return isinstance(name, str) and 0 < len(name) <= 160 and name.strip() == name and all(
+                ord(c) >= 32 and ord(c) != 127 for c in name)
+        def names(key: str, minimum: int) -> tuple[str, ...]:
+            values = raw[key]
+            if (not isinstance(values, list) or not minimum <= len(values) <= 16
+                    or any(not valid_name(x) for x in values) or len(set(values)) != len(values)):
+                raise InvalidProjectProfile("invalid certification names")
+            return tuple(sorted(values))
+        job = raw["job"]
+        if not valid_name(job):
+            raise InvalidProjectProfile("invalid certification job")
+        steps = names("required_steps", 2)
+        checks = names("required_checks", 1)
+        if job in checks:
+            raise InvalidProjectProfile("separate certification check required")
+        blobs = raw["protected_blobs"]
+        if not isinstance(blobs, dict) or not 2 <= len(blobs) <= 16 or workflow not in blobs:
+            raise InvalidProjectProfile("workflow and gate source pins required")
+        for path, digest in blobs.items():
+            if (not isinstance(path, str) or len(path) > 200
+                    or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", path)
+                    or any(part in (".", "..") for part in path.split("/"))
+                    or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{40}", digest)):
+                raise InvalidProjectProfile("invalid protected Git blob")
+        return cls(workflow, job, steps, checks, tuple(sorted(blobs.items())))
+
+    def canonical_dict(self) -> dict[str, object]:
+        return {"workflow": self.workflow, "job": self.job,
+                "required_steps": list(self.required_steps),
+                "required_checks": list(self.required_checks),
+                "protected_blobs": dict(self.protected_blobs)}
+
+    @property
+    def digest(self) -> str:
+        return sha256(json.dumps(self.canonical_dict(), sort_keys=True,
+                                 separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
 class ProjectProfile:
     name: str
     repository: str | None
@@ -69,6 +129,7 @@ class ProjectProfile:
     checkout_dir: str
     commands: tuple[tuple[str, tuple[str, ...]], ...]
     adapters: tuple[str, ...]
+    certification: GitCertificationContract | None = None
 
     @property
     def kind(self) -> str:
@@ -89,7 +150,10 @@ class ProjectProfile:
                 raise InvalidProjectProfile("reserved workspace directory")
             return cls(name, None, None, workspace, (), ())
         expected = {"schema", "name", "repository", "branch", "checkout_dir", "commands", "adapters"}
-        if set(payload) != expected or payload.get("schema") != SCHEMA:
+        certified = payload.get("schema") == CERTIFIED_SCHEMA
+        if certified:
+            expected.add("certification")
+        if set(payload) != expected or payload.get("schema") not in (SCHEMA, CERTIFIED_SCHEMA):
             raise InvalidProjectProfile("unexpected fields or schema")
         name = payload["name"]
         repository = payload["repository"]
@@ -102,13 +166,22 @@ class ProjectProfile:
             len(adapters) != len(set(a for a in adapters if isinstance(a, str))) or
             any(not isinstance(a, str) or a not in _ALLOWED_ADAPTERS for a in adapters)):
             raise InvalidProjectProfile("unknown or repeated adapter")
+        commands = _safe_commands(payload["commands"])
+        certification = None
+        if certified:
+            if repository.casefold() == "r9327/dof-atlas" or "doctor" in adapters:
+                raise InvalidProjectProfile("Atlas Doctor certification cannot be replaced")
+            if "test" not in dict(commands):
+                raise InvalidProjectProfile("certified project requires a test stage")
+            certification = GitCertificationContract.parse(payload["certification"])
         return cls(
             name=name,
             repository=repository,
             branch=_safe_ref(payload["branch"]),
             checkout_dir=_safe_directory(payload["checkout_dir"]),
-            commands=_safe_commands(payload["commands"]),
+            commands=commands,
             adapters=tuple(sorted(adapters)),
+            certification=certification,
         )
 
     def mission_branch_prefix(self) -> str:
@@ -134,12 +207,16 @@ class ProjectProfile:
         if self.kind == "local":
             return {"schema": LOCAL_SCHEMA, "kind": "local", "name": self.name,
                     "workspace_dir": self.checkout_dir}
-        return {
-            "schema": SCHEMA, "name": self.name, "repository": self.repository,
+        result = {
+            "schema": CERTIFIED_SCHEMA if self.certification else SCHEMA,
+            "name": self.name, "repository": self.repository,
             "branch": self.branch, "checkout_dir": self.checkout_dir,
             "commands": {name: list(argv) for name, argv in self.commands},
             "adapters": list(self.adapters),
         }
+        if self.certification is not None:
+            result["certification"] = self.certification.canonical_dict()
+        return result
 
     @property
     def digest(self) -> str:

@@ -38,8 +38,11 @@ def receipt_name(mission_id: str, candidate_sha: str, *,
 
 def project_evidence_identity(project: ProjectProfile, mission_id: str) -> dict[str, str]:
     branch = project.mission_branch(mission_id)
-    return {"project_digest": project.digest, "repository": project.repository,
-            "branch": branch}
+    identity = {"project_digest": project.digest, "repository": project.repository,
+                "branch": branch}
+    if project.certification is not None:
+        identity["certification_digest"] = project.certification.digest
+    return identity
 
 
 @dataclass(frozen=True)
