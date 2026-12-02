@@ -473,12 +473,13 @@ class ReadingInventoryTests(unittest.TestCase):
             with self.assertRaises(ReadingError):
                 verify_retrieval_receipt(*args, b" " * 17)
 
-    def receipt_cli(self, *args, supplied=b"", sha=None, path="holding/engine.py"):
+    def receipt_cli(self, *args, supplied=b"", sha=None, path="holding/engine.py",
+                    root=None, task="localized_fix"):
         return subprocess.run(
             [sys.executable, "-B", "-X", "utf8", "-c",
              "from pathlib import Path; import sys; from tools import ai_reading as cli; "
              "cli.ROOT = Path(sys.argv.pop(1)); raise SystemExit(cli.main())",
-             str(self.root), "--sha", sha or self.sha, "--task", "localized_fix",
+             str(root or self.root), "--sha", sha or self.sha, "--task", task,
              "--path", path, "--lot", "docs/roadmap/ACTIVE.md", *args],
             cwd=Path(ai_reading.__file__).resolve().parents[1],
             input=supplied, capture_output=True, timeout=15)
@@ -569,6 +570,107 @@ class ReadingInventoryTests(unittest.TestCase):
                                         supplied=emitted.stdout)
             self.assertEqual(matching.returncode, 2)
             self.assertIn(b"clean exact HEAD and resolved scope", matching.stderr)
+
+    def first_patch_fixture(self):
+        for name in ("engine", "mcp_policy"):
+            self.write(f"holding/{name}.py", "def answer():\n    return 41\n")
+        sha = self.commit()
+        self.git("remote", "add", "origin", "https://github.com/r9327/Atlas-Holding.git")
+        run = tempfile.TemporaryDirectory()
+        self.addCleanup(run.cleanup)
+        loc = Path(run.name)
+        work = loc / "task"
+        self.git("worktree", "add", "-b", "fixture-guard", str(work), sha)
+        receipt = self.receipt_cli("--receipt-only", sha=sha, root=work)
+        self.assertEqual(receipt.returncode, 0, receipt.stderr)
+        receipt_file = loc / "receipt.json"
+        receipt_file.write_bytes(receipt.stdout)
+        return work, sha, receipt_file
+
+    @staticmethod
+    def answer_patch(path="holding/engine.py"):
+        return (f"diff --git a/{path} b/{path}\n"
+                f"--- a/{path}\n+++ b/{path}\n"
+                "@@ -1,2 +1,2 @@\n def answer():\n-    return 41\n+    return 42\n"
+                ).encode("ascii")
+
+    def test_guarded_first_patch_applies_and_stages_only_the_exact_bugfix(self):
+        work, sha, receipt_file = self.first_patch_fixture()
+        patch = self.answer_patch()
+        # Same tiny fix through raw Git in a distinct fixture worktree (A).
+        ref = work.parent / "control"
+        self.git("worktree", "add", "-b", "fixture-control", str(ref), sha)
+        subprocess.run(["git", "-C", str(ref), "apply", "--index", "-"],
+                       input=patch, capture_output=True, check=True)
+        # Now through the gated entry point (B), with identical scope.
+        result = self.receipt_cli("--guarded-patch", str(receipt_file), supplied=patch,
+                                  sha=sha, root=work)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["kind"], "FIRST_PATCH_APPLIED_AND_STAGED")
+        self.assertEqual(receipt["commit"], sha)
+        self.assertEqual(receipt["paths"], ["holding/engine.py"])
+        self.assertEqual(receipt["certification"], "NOT_RUN")
+        for root in (work, ref):
+            status = subprocess.check_output(
+                ["git", "-C", str(root), "status", "--porcelain"],
+                text=True).strip("\n")
+            self.assertEqual(status, "M  holding/engine.py")
+            check = subprocess.run(
+                [sys.executable, "-B", "-c",
+                 "from holding.engine import answer; assert answer() == 42"],
+                cwd=root, capture_output=True)
+            self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual((work / "holding/engine.py").read_bytes(),
+                         (ref / "holding/engine.py").read_bytes())
+        replay = self.receipt_cli("--guarded-patch", str(receipt_file), supplied=patch,
+                                  sha=sha, root=work)
+        self.assertEqual(replay.returncode, 2)
+
+    def test_first_patch_refuses_modified_receipt_out_of_scope_and_tree_changes(self):
+        work, sha, receipt_file = self.first_patch_fixture()
+        claimed = receipt_file.read_bytes()
+        invalid = json.loads(claimed)
+        invalid["documents"].pop()
+        receipt_file.write_text(json.dumps(invalid), encoding="utf-8")
+        blocked = self.receipt_cli("--guarded-patch", str(receipt_file),
+                                    supplied=self.answer_patch(), sha=sha, root=work)
+        self.assertEqual(blocked.returncode, 2)
+        receipt_file.write_bytes(claimed)
+        out_of_scope = self.answer_patch() + self.answer_patch("holding/mcp_policy.py")
+        added = (b"diff --git a/holding/new.py b/holding/new.py\nnew file mode 100644\n"
+                 b"--- /dev/null\n+++ b/holding/new.py\n@@ -0,0 +1 @@\n+x=1\n")
+        mode = (b"diff --git a/holding/engine.py b/holding/engine.py\n"
+                b"old mode 100644\nnew mode 100755\n")
+        for name, patch in (("mixed scope", out_of_scope), ("add", added), ("mode", mode)):
+            with self.subTest(name=name):
+                blocked = self.receipt_cli("--guarded-patch", str(receipt_file),
+                                            supplied=patch, sha=sha, root=work)
+                self.assertEqual(blocked.returncode, 2)
+                self.assertFalse(blocked.stdout)
+        self.assertFalse(subprocess.check_output(
+            ["git", "-C", str(work), "status", "--porcelain"]))
+        self.assertIn("return 41", (work / "holding/engine.py").read_text())
+
+    def test_first_patch_rejects_stale_sha_and_the_primary_checkout(self):
+        work, sha, receipt_file = self.first_patch_fixture()
+        for root in (self.root, work):
+            if root == work:
+                subprocess.run(["git", "-C", str(work), "commit", "--allow-empty",
+                                "-m", "fresh HEAD"], check=True, capture_output=True)
+            blocked = self.receipt_cli("--guarded-patch", str(receipt_file),
+                                        supplied=self.answer_patch(), sha=sha, root=root)
+            self.assertEqual(blocked.returncode, 2)
+            self.assertFalse(subprocess.check_output(
+                ["git", "-C", str(root), "status", "--porcelain"]))
+
+    def test_guarded_patch_cannot_run_a_read_only_task(self):
+        work, sha, receipt_file = self.first_patch_fixture()
+        blocked = self.receipt_cli("--guarded-patch", str(receipt_file),
+                                    supplied=self.answer_patch(), sha=sha, root=work,
+                                    task="read_only")
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn(b"does not permit", blocked.stderr)
 
     def test_git_environment_cannot_redirect_snapshot(self):
         other = self.root / "other"

@@ -247,3 +247,20 @@ intégral des règles reste obligatoire avant l’édition; la liste renvoyée
 n’accorde ni permission ni validation. Sans shell, suivre le même ordre de
 lecture par blobs GitHub épinglés. L’export des contrats et la vérification
 du reçu restent disponibles pour le moment où ils sont nécessaires.
+
+
+### Verrou local avant le premier patch
+
+Le parcours du développeur utilise le même reçu de récupération qu’avant.
+`--guarded-patch RECU.json` lit le diff sur stdin, exige un worktree associé
+au clone Holding, une branche dédiée, un HEAD exact et propre, puis exige
+que chaque fichier modifié soit présent parmi les chemins approuvés.
+Le texte complet des règles et les permissions restent indépendants du reçu.
+Le contrôle applique et met en index le correctif, sans commit, push ni CI ;
+il ne s’applique pas aux autres outils d’écriture, dont GitHub sans shell.
+
+Le test de bout en bout applique le même petit correctif par Git brut et
+par le verrou, puis vérifie un résultat et un test fonctionnel identiques.
+Il couvre également un reçu modifié, un SHA obsolète, une mutation hors
+périmètre et la tentative de modification de la structure. Ce n’est pas
+une mesure de qualité d’un modèle fournisseur.

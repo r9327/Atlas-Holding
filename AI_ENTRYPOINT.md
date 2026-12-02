@@ -9,6 +9,24 @@ Ce document est l'entrée canonique pour les contributions IA au dépôt **Atlas
 3. Avec GitHub seul, lire le fichier au SHA épinglé, puis les contrats obligatoires d'AGENTS.md et ceux du lot, par blobs au même SHA. Si un texte manque, poursuivre le diagnostic indépendant et suspendre la seule mutation concernée.
 4. Avant la première écriture, lire les textes applicables en entier et suivre la boucle ci-dessous. Le mode `--include-contracts` est une exportation explicite; ne pas l'utiliser comme étape de démarrage. Aucun reçu ne donne un droit d'écriture.
 
+### Premier patch en local
+
+Après avoir lu les contrats complets, générer le reçu en dehors du worktree
+avec `--receipt-only`, puis appliquer le patch par le même outil avec
+`--guarded-patch RECU.json < PATCH.diff`. Garder exactement les mêmes
+`--sha`, `--task`, `--path`, `--lot` et `--provider`. Préparer le diff
+sans modifier le worktree ; il doit être propre, lié au clone Holding et
+sur une branche de travail dédiée.
+
+Le contrôle recalcule le reçu, compare HEAD et refuse les fichiers hors
+périmètre. Ce premier patch ne prend en charge que les modifications de
+fichiers texte existants et les place dans l’index sans commit ni push.
+L’ajout, la suppression, le renommage, le changement de mode ou un patch
+binaire nécessitent le parcours explicite du propriétaire du dépôt.
+Sans shell, le verrou local ne contrôle pas les écritures GitHub : vérifier
+les mêmes règles et le SHA avant l’action autorisée, sans prétendre avoir
+exécuté ce contrôle. Un reçu n’atteste toujours pas la compréhension.
+
 ## Boucle de travail obligatoire
 
 1. Identifier le SHA candidat, le périmètre, les tests et les propriétaires actuels. Lire le code avant de modifier.

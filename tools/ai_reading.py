@@ -1,4 +1,4 @@
-"""Read-only contribution document selection; never an execution or QA gate."""
+"""Select contribution contracts and guard the first local patch; never certify QA."""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 
@@ -43,6 +44,7 @@ MAX_PATH_LENGTH = 8192
 MAX_SECTION_RANGES = 128
 MAX_HEADING_BYTES = 256
 MAX_RECEIPT_BYTES = 8 * 1024 * 1024
+MAX_FIRST_PATCH_BYTES = 256 * 1024
 
 
 class ReadingError(ValueError):
@@ -546,6 +548,95 @@ def _matching_retrieval_receipt(root: Path, sha: str, task: str, paths: tuple[st
     return expected
 
 
+def _require_patch_workspace(root: Path, sha: str) -> str:
+    branch = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD").strip()
+    if not branch or branch.lower() in {b"main", b"master"}:
+        raise ReadingError("A dedicated non-main branch is required")
+    locations = _git(root, "rev-parse", "--path-format=absolute",
+                     "--git-dir", "--git-common-dir").splitlines()
+    if len(locations) != 2 or locations[0] == locations[1]:
+        raise ReadingError("A linked, isolated Git worktree is required")
+    origin = _git(root, "remote", "get-url", "origin").strip().lower()
+    if origin not in {
+        b"https://github.com/r9327/atlas-holding",
+        b"https://github.com/r9327/atlas-holding.git",
+        b"git@github.com:r9327/atlas-holding.git",
+        b"ssh://git@github.com/r9327/atlas-holding.git",
+    }:
+        raise ReadingError("The writer is scoped to the enrolled Atlas-Holding clone")
+    if _git(root, "rev-parse", "--verify", "HEAD").strip() != sha.encode("ascii"):
+        raise ReadingError("Candidate HEAD changed before first patch")
+    if _git(root, "status", "--porcelain", "--untracked-files=normal"):
+        raise ReadingError("First patch requires a clean worktree and index")
+    return os.fsdecode(branch)
+
+
+def _patch_targets(root: Path, patch: bytes, paths: tuple[str, ...]) -> tuple[str, ...]:
+    # Let Git parse its diff format twice: summary rejects changes to the
+    # shape of the tree and numstat -z returns unquoted, exact target names.
+    if _git(root, "apply", "--summary", "-", stdin=patch):
+        raise ReadingError("First patch must only modify existing regular text files")
+    encoded = _git(root, "apply", "--numstat", "-z", "-", stdin=patch)
+    if not encoded or not encoded.endswith(b"\0"):
+        raise ReadingError("First patch contains no verified text modifications")
+    targets = []
+    for record in encoded[:-1].split(b"\0"):
+        fields = record.split(b"\t", 2)
+        if len(fields) != 3 or not fields[0].isdigit() or not fields[1].isdigit():
+            raise ReadingError("First patch contains binary or invalid modifications")
+        try:
+            path = fields[2].decode("utf-8")
+        except UnicodeError as exc:
+            raise ReadingError("Patch path is not UTF-8") from exc
+        if not _exact_path(path) or path not in paths or path in targets:
+            raise ReadingError("Patch path is outside or duplicated in the approved scope")
+        targets.append(path)
+    return tuple(targets)
+
+
+def apply_first_patch(root: Path, sha: str, task: str, paths: tuple[str, ...],
+                      claimed: bytes, patch: bytes, provider: str = "none", *,
+                      lot_paths: tuple[str, ...] = ()) -> dict:
+    """Apply and stage a text edit through this guarded local writer only."""
+    if task in {"read_only", "certification"}:
+        raise ReadingError("This task type does not permit a first patch")
+    if (not isinstance(patch, bytes) or not 0 < len(patch) <= MAX_FIRST_PATCH_BYTES
+            or b"\0" in patch):
+        raise ReadingError("Expected a bounded nonempty text patch")
+    checked = _matching_retrieval_receipt(root, sha, task, paths, claimed, provider, lot_paths)
+    if not (checked["head_matches"] and checked["worktree_clean"] and checked["scope_resolved"]):
+        raise ReadingError("Receipt requires clean exact HEAD and resolved scope")
+    branch = _require_patch_workspace(root, sha)
+    targets = _patch_targets(root, patch, paths)
+    _git(root, "apply", "--check", "--index", "--whitespace=error", "-", stdin=patch)
+    # Recheck just before writing. A linked worktree still requires a single
+    # writer; no claim is made about tools that bypass this command.
+    if _require_patch_workspace(root, sha) != branch:
+        raise ReadingError("Dedicated branch changed before first patch")
+    _git(root, "apply", "--index", "--whitespace=error", "-", stdin=patch)
+    return {
+        "kind": "FIRST_PATCH_APPLIED_AND_STAGED",
+        "commit": sha, "branch": branch, "paths": list(targets),
+        "receipt_sha256": checked["receipt_sha256"], "certification": "NOT_RUN",
+    }
+
+
+def _read_receipt_file(path: Path) -> bytes:
+    try:
+        # Only a plain file; do not follow a link or block on a FIFO.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as stream:
+            if path.is_symlink() or not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ReadingError("Expected a regular receipt file")
+            claimed = stream.read(MAX_RECEIPT_BYTES + 2)
+    except OSError as exc:
+        raise ReadingError("Cannot read the receipt file") from exc
+    if len(claimed) == MAX_RECEIPT_BYTES + 1 and claimed.endswith(b"\n"):
+        claimed = claimed[:-1]
+    return claimed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha", required=True)
@@ -569,11 +660,24 @@ def main() -> int:
                           help="Emit only the compact JSON receipt for independent verification")
     receipts.add_argument("--verify-receipt", action="store_true",
                           help="Read receipt on stdin; require clean exact HEAD and resolved scope")
+    receipts.add_argument("--guarded-patch", type=Path, metavar="RECEIPT",
+                          help="Verify receipt, apply and stage scoped first text patch from stdin")
     args = parser.parse_args()
-    if (args.first_order or args.receipt_only or args.verify_receipt) and (
+    if (args.first_order or args.receipt_only or args.verify_receipt
+            or args.guarded_patch is not None) and (
             args.bootstrap or args.include_contracts or args.previous_sha is not None):
-        parser.error("First-order and receipt-only modes cannot include inventory output options")
+        parser.error("First-order, receipt and guarded-patch modes cannot include inventory output options")
     try:
+        if args.guarded_patch is not None:
+            try:
+                patch = sys.stdin.buffer.read(MAX_FIRST_PATCH_BYTES + 1)
+            except OSError as exc:
+                raise ReadingError("Could not read the patch from stdin") from exc
+            result = apply_first_patch(
+                ROOT, args.sha, args.task, tuple(args.path), _read_receipt_file(args.guarded_patch),
+                patch, args.provider, lot_paths=tuple(args.lot))
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         if args.verify_receipt:
             try:
                 claimed = sys.stdin.buffer.read(MAX_RECEIPT_BYTES + 2)
