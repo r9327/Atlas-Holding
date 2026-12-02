@@ -1,5 +1,5 @@
 # P0 — Lecture IA compacte et fiable
-Date : 02/12/2026 · Statut : SPEC_ONLY · Risque : HIGH (règles et validation, pas de permission nouvelle).
+Date : 02/12/2026 · Statut : PARTIAL — inventaire et routage consultatif · Risque : HIGH (règles et validation, pas de permission nouvelle).
 
 ## Résultat visé et limites
 Réduire le temps entre le premier ordre et le premier acte de développement pertinent, ainsi que les tokens et appels de lecture, sans réduire la qualité, les exigences, le niveau de preuve ou les contrôles existants. Priorité indépendante d'Opti V3, sans attendre la fin des autres PR. Une seule autorité par obligation, pas de deuxième routeur, moteur de validation, mémoire, registre ou workflow CI. Ne pas traiter le symptôme iOS comme cause démontrée; mesurer séparément latence réseau, fournisseur, outils et contexte. Aucune migration Doctor, refonte runtime, nouvelle dépendance obligatoire, dépense, permission ou modification de ruleset dans ce lot.
@@ -46,3 +46,14 @@ Volume indicatif : AGENTS.md 9 753, AI_ENTRYPOINT.md 3 320, ZERO_TRUST_RULES.md 
 - Tests ciblés Ubuntu/Windows si requis par le périmètre, python -B -X utf8 -m tools.ai_policy_check et tests test_ai_policy_check.py; garde architectural si changements structurels, git diff --check, Holding Certification / Required sur candidat final; preuve réelle modèle local pour la qualification qui le demande.
 
 État d'ouverture : plan documentaire uniquement; tests, moteur, modèle local, CI finale et certification NOT_RUN.
+
+## Suivi du développement — 02/12/2026
+
+- AIR-001 : PARTIAL. Baseline statique des textes et inventaire documentaire, sans télémétrie d'injection réelle.
+- AIR-002 : PENDING. Aucun raccourcissement des contrats permanents avant preuve de couverture.
+- AIR-003 : PARTIAL. `tools/ai_reading.py` inventorie au commit exact les contrats Holding, en lecture seule. Déduplication, SHA-256, tailles, profils consultatifs, périmètres exacts, repli conservateur en cas de doute, contrôle HEAD/worktree. Les changements de sources gardent tous les groupes connus; seule la consultation directe d'un contrat identifié réduit la route. Le périmètre projet cible, la couverture transitive exhaustive et le raccord aux agents restent ouverts.
+- AIR-004…008 : PENDING. Aucune mesure de prompt fournisseur, aucun préflight runtime, aucun checkpoint/handoff intégré, aucune qualification A/B, aucune certification.
+
+Preuve ciblée : 10 tests unittest réussis dans des dépôts Git fixtures isolés sous Linux; fichiers testés à l'identique (objets Git `c6606f3218898e2e8fdf2c1450afa00f5419417d` pour l'outil et `a79fd206e95aea663604d738e8347a73ab3d5732` pour les tests). Le checkout intégral du dépôt n'a pas été accessible depuis l'environnement de test. Vérifications globales de politique/architecture et intégration réelle non exécutées; CI finale réservée au candidat complet. Aucun gain de tokens/latence n'est revendiqué.
+
+Reprise : terminer la matrice des obligations et la preuve de non-perte AIR-001/002/003, raccorder les consommateurs propriétaires sans nouveau routeur runtime (coordination #65), puis C/D selon le dispatch canonique. Ne pas confondre l'inventaire consultatif avec l'autorisation de mutation.

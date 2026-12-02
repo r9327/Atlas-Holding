@@ -102,8 +102,10 @@ def _path_scope(root: Path, sha: str, path: str,
     # route. Source changes can have transitive effects: do not infer their
     # complete obligations from substrings of filenames.
     if task == "read_only":
-        if path in (*CORE, *PROVIDERS.values()):
+        if path in CORE:
             return ()
+        if path in PROVIDERS.values():
+            return (path,)
         for group in (ARCHITECTURE, TOOLS, ROADMAP, QUALITY):
             if path in group:
                 return group
@@ -133,7 +135,8 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         profile = json.loads(profile_text)
         tasks = profile["task_profiles"]
         risk = tasks[task]["risk"]
-        if (profile.get("schema_version") != 1
+        if (type(profile.get("schema_version")) is not int
+                or profile["schema_version"] != 1
                 or profile["status"] != "advisory_only"
                 or risk not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}):
             raise ValueError

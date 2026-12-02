@@ -99,6 +99,20 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertEqual({doc["path"] for doc in changed["documents"]},
                          set((*CORE, *SPECIALIZED)))
 
+    def test_explicit_provider_contract_is_not_omitted(self):
+        result = inventory(self.root, self.sha, "read_only",
+                           ("CLAUDE.md",), "copilot")
+        self.assertEqual({doc["path"] for doc in result["documents"]},
+                         set((*CORE, *PROVIDERS.values())))
+
+    def test_boolean_schema_version_rejected(self):
+        profile = json.loads((self.root / PROFILE).read_text(encoding="utf-8"))
+        profile["schema_version"] = True
+        self.write(PROFILE, json.dumps(profile))
+        invalid = self.commit()
+        with self.assertRaises(ReadingError):
+            inventory(self.root, invalid, "read_only", ("AGENTS.md",))
+
     def test_replacement_ref_cannot_change_snapshot(self):
         self.write("AGENTS.md", "replacement")
         new = self.commit()
