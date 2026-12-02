@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -266,7 +267,7 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertEqual(len(batches), 2)
         self.assertTrue(all(len(call.kwargs["stdin"].splitlines()) == 1
                             for call in batches))
-        self.assertLessEqual(calls.call_count, 12)
+        self.assertLessEqual(calls.call_count, 13)
 
     def test_batch_corruption_fails_closed(self):
         original = ai_reading._git
@@ -455,6 +456,34 @@ class ReadingInventoryTests(unittest.TestCase):
         with patch.object(ai_reading, "MAX_RECEIPT_BYTES", 16):
             with self.assertRaises(ReadingError):
                 verify_retrieval_receipt(*args, b" " * 17)
+
+    def test_git_environment_cannot_redirect_snapshot(self):
+        other = self.root / "other"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        with patch.dict(os.environ, {
+            "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other),
+            "GIT_INDEX_FILE": str(other / "missing-index"),
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.bare",
+            "GIT_CONFIG_VALUE_0": "true",
+        }):
+            result = inventory(self.root, self.sha, "read_only", ("AGENTS.md",))
+        self.assertEqual(result["commit"], self.sha)
+        self.assertTrue(result["head_matches"])
+        self.assertFalse(result["mutation_authorized"])
+
+    def test_worktree_root_must_be_exact(self):
+        with self.assertRaisesRegex(ReadingError, "Requested root"):
+            inventory(self.root / "holding", self.sha, "read_only", ("AGENTS.md",))
+
+    def test_git_transport_and_fsmonitor_disabled(self):
+        with patch.object(ai_reading.subprocess, "run", wraps=ai_reading.subprocess.run) as runs:
+            inventory(self.root, self.sha, "read_only", ("AGENTS.md",))
+        for call in runs.call_args_list:
+            self.assertEqual(call.kwargs["env"]["GIT_NO_LAZY_FETCH"], "1")
+            self.assertEqual(call.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "")
+            self.assertEqual(call.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+            self.assertIn("core.fsmonitor=false", call.args[0])
 
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):

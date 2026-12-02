@@ -100,3 +100,10 @@ les valeurs non JSON, les différences de scope, SHA ou état observé.
 Un hash recalculé par un modèle sur une fausse déclaration ne suffit pas.
 Ce contrôle de correspondance ne valide pas la mission, le projet, les
 permissions ou la lecture par l'agent, et ne remplace aucun gate runtime.
+
+Les commandes Git neutralisent les variables GIT_* héritées, désactivent
+fsmonitor, les transports Git et le lazy fetch, vérifient la racine réelle
+du worktree et conservent les contrôles d'objets. Cela ne transforme pas
+un dépôt/configuration locale non fiable en sandbox : utiliser uniquement
+le worktree contrôlé par le propriétaire existant. L'identité GitHub et
+l'atomicité du préflight runtime ne sont pas attestées par cet outil.

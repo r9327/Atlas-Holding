@@ -5,6 +5,7 @@ import argparse
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -53,12 +54,18 @@ class Document:
 
 
 def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    # Do not let inherited repository selectors, alternate object stores or
+    # injected Git configuration redirect the caller-pinned snapshot.
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith("GIT_")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
     try:
         return subprocess.run(
             ["git", "--no-replace-objects", "--literal-pathspecs",
-             "--no-optional-locks", "-C", str(root), *args],
+             "--no-optional-locks", "-c", "core.fsmonitor=false",
+             "-C", str(root), *args],
             check=True, capture_output=True,
-            timeout=15, input=stdin,
+            timeout=15, input=stdin, env=env,
         ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReadingError("Git snapshot unavailable") from exc
@@ -351,6 +358,16 @@ def _retrieval_receipt(report: dict, retrieved: list[tuple[Document, str]]) -> d
     return result
 
 
+def _verify_worktree_root(root: Path) -> None:
+    # A subdirectory or a parent repository is not the selected worktree.
+    try:
+        actual = Path(os.fsdecode(_git(root, "rev-parse", "--show-toplevel").rstrip(b"\r\n")))
+        if actual.resolve(strict=True) != root.resolve(strict=True):
+            raise ReadingError("Requested root is not the Git worktree root")
+    except (OSError, RuntimeError, UnicodeError) as exc:
+        raise ReadingError("Git worktree root unavailable") from exc
+
+
 def _verify_commit(root: Path, sha: str) -> None:
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise ReadingError("Exact lowercase commit SHA required")
@@ -403,6 +420,7 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         raise ReadingError("Scope exceeds bounded inventory limits")
     if any(not _lot_path(path) for path in lot_paths):
         raise ReadingError("Lot must be an exact versioned roadmap document")
+    _verify_worktree_root(root)
     _verify_commit(root, sha)
     if provider != "none" and provider not in PROVIDERS:
         raise ReadingError("Unknown provider")
