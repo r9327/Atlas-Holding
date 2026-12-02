@@ -224,6 +224,91 @@ class OllamaTests(unittest.TestCase):
         text = ''.join(x.args[0] for x in output.write.call_args_list if x.args)
         self.assertNotIn('PASS', text)
 
+class VerifiedModelRoutingTests(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        from dataclasses import asdict
+        from holding.model_selection import ModelBenchmark, HardwareBudget
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        (self.root / "agents").mkdir()
+        self.budget = HardwareBudget(24 * 1024**3, 8 * 1024**3, 16384)
+        self.context = dict(suite_id="hidden-v1", suite_sha256="a"*64,
+                            repository_sha="b"*40, environment_sha256="c"*64)
+        def record(name, digest, quality, latency):
+            return ModelBenchmark(name, digest, "CODER", *self.context.values(),
+                hashlib.sha256(name.encode()).hexdigest(), 20, 20, quality, 100,
+                10, 10, 0, 0, 0, latency, 10*1024**3, 6*1024**3,
+                32768, False, True, "trusted_test_runner")
+        self.records = (record("team/best:q4", "d"*64, 98, 3000),
+                        record("fast:q4", "e"*64, 95, 900))
+        self.path = self.root / "benchmark.json"
+        raw = json.dumps({"schema":"holding-model-benchmarks/v1",
+                          "benchmarks":[asdict(x) for x in self.records]}).encode()
+        self.path.write_bytes(raw)
+        self.pin = hashlib.sha256(raw).hexdigest()
+
+    def load(self):
+        from holding.model_selection import load_benchmark_context
+        return load_benchmark_context(self.path, expected_sha256=self.pin, **self.context)
+
+    def test_exact_live_digest_and_quality_first(self):
+        routing = self.load()
+        tags = tuple((x.model_id, x.model_digest) for x in self.records)
+        self.assertEqual(routing.select(role="CODER", budget=self.budget,
+                                        installed_models=tags).model_id, "team/best:q4")
+        self.assertEqual(routing.select(role="CODER", budget=self.budget,
+            installed_models=(("team/best:q4", "f"*64), tags[1])).model_id, "fast:q4")
+        self.assertEqual(routing.select(role="CODER", budget=self.budget,
+            installed_models=()).status, "BLOCKED")
+        self.assertEqual(routing.select(role="CODER", budget=self.budget,
+            installed_models=(tags[0], ("team/best:q4", "f"*64))).status, "BLOCKED")
+        self.assertEqual(routing.select(role="AUDITOR", budget=self.budget,
+            installed_models=tags).status, "BLOCKED")
+
+    def test_pin_and_environment_fail_closed(self):
+        from holding.model_selection import load_benchmark_context, ModelEvidenceError
+        with self.assertRaises(ModelEvidenceError):
+            load_benchmark_context(self.path, expected_sha256=self.pin,
+                **{**self.context, "environment_sha256":"0"*64})
+        self.path.write_bytes(self.path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ModelEvidenceError, "pin differs"):
+            self.load()
+
+    def test_enrollment_uses_selected_digest_and_refuses_race(self):
+        from holding.windows_model_enrollment import enroll_verified_local_model, LocalModelEnrollmentError
+        routing = self.load()
+        tags = tuple((x.model_id, x.model_digest) for x in self.records)
+        with patch("holding.windows_model_enrollment.validate_runtime_acl"), patch(
+                "holding.windows_model_enrollment.secure_runtime_acl"), patch(
+                "holding.windows_model_enrollment.discover_local_models",
+                side_effect=[tags, (("team/best:q4","f"*64),tags[1])]):
+            with self.assertRaisesRegex(LocalModelEnrollmentError, "digest changed"):
+                enroll_verified_local_model(self.root, routing=routing, budget=self.budget, approved=True)
+        self.assertEqual(list((self.root/"agents").iterdir()), [])
+        with patch("holding.windows_model_enrollment.validate_runtime_acl"), patch(
+                "holding.windows_model_enrollment.secure_runtime_acl"), patch(
+                "holding.windows_model_enrollment.discover_local_models", return_value=tags):
+            result = enroll_verified_local_model(self.root, routing=routing, budget=self.budget, approved=True)
+            data = json.loads(result.path.read_bytes())
+            self.assertEqual((data["model"],data["digest"],data["num_ctx"]),
+                             ("team/best:q4","d"*64,16384))
+            self.assertEqual(enroll_verified_local_model(
+                self.root, routing=routing, budget=self.budget, approved=True).sha256, result.sha256)
+
+    def test_corpus_denominator_and_budget_cannot_be_substituted(self):
+        from dataclasses import replace
+        from holding.model_selection import HardwareBudget
+        routing = self.load()
+        tags = tuple((x.model_id, x.model_digest) for x in self.records)
+        mismatched = replace(routing, benchmarks=(self.records[0],
+            replace(self.records[1], quality_total=101)))
+        self.assertEqual(mismatched.select(role="CODER", budget=self.budget,
+            installed_models=tags).status, "BLOCKED")
+        self.assertEqual(routing.select(role="CODER",
+            budget=HardwareBudget(1,1,16384), installed_models=tags).status, "BLOCKED")
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -94,11 +94,11 @@ def _installed_model(config: dict) -> dict:
     models = tags.get('models')
     if not isinstance(models, list):
         raise AdapterError('Local model inventory missing')
-    for entry in models:
-        if (isinstance(entry, dict) and entry.get('name') == config['model'] and
-                entry.get('digest') == config['digest']):
-            return entry
-    raise AdapterError('Pinned local model not installed or digest changed')
+    matches = [entry for entry in models if isinstance(entry, dict)
+               and entry.get('name') == config['model']]
+    if len(matches) != 1 or matches[0].get('digest') != config['digest']:
+        raise AdapterError('Pinned local model not installed or digest changed')
+    return matches[0]
 
 
 def _snapshot(root: Path, *, keywords=()) -> list[dict]:

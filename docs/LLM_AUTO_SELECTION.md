@@ -61,4 +61,14 @@
 - #8 : écrans premier lancement et surveillance dans Control Center.
 - #9 : tests Windows bout-en-bout avant premier EXE Release.
 
-**Ce document formalise un comportement à construire. Aucun sélectionneur intelligent, benchmark ni téléchargement LLM n'est livré par la documentation seule.**
+**Point d'implémentation HUB-06 (PR #65)** : `model_selection.py` reste
+l'autorité unique. Le nouveau `load_benchmark_context` accepte un bundle
+JSON `holding-model-benchmarks/v1` borné, épinglé par SHA-256 et contexte
+suite/dépôt/environnement fourni par un superviseur indépendant. Le choix
+`ModelRoutingContext.select` exige une observation fraîche des tags/digests
+installés, les mesures comparables et un budget matériel ; le défaut est
+QUALITY_FIRST. L'enrôlement automatique facultatif réutilise le propriétaire
+`enroll_local_model`, vérifie à nouveau le digest avant de publier le pin,
+et ne modifie aucun pin existant. Tests de fixtures seulement ; ni runner de
+benchmark indépendant réel, ni bascule à chaud, ni raccordement setup #9,
+ni requalification native Ollama/GPU ne sont revendiqués. #61 reste advisor.
