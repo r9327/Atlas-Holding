@@ -164,5 +164,161 @@ class InventoryTests(unittest.TestCase):
             inv.scan(Path("relative/target"))
 
 
+class NativeSemgrepAdapterTests(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        from holding.mcp_local_inventory import PinnedLocalPlugin
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        (self.root / "src").mkdir()
+        (self.root / "src" / "example.py").write_text("print(1)", encoding="utf-8")
+        exe = self.root / "semgrep.exe"
+        rules = self.root / "rules.yml"
+        exe.write_bytes(b"fixture executable")
+        rules.write_bytes(b"rules: []")
+        self.exe = PinnedLocalPlugin("semgrep", "1.0", exe,
+                                     hashlib.sha256(exe.read_bytes()).hexdigest())
+        self.rules = PinnedLocalPlugin("semgrep-rules", "1.0", rules,
+                                       hashlib.sha256(rules.read_bytes()).hexdigest())
+        self.report = {"version":"1.0","results":[{"check_id":"rule","path":"src/example.py",
+                       "start":{"line":1,"col":1,"offset":0},"end":{"line":1,"col":9,"offset":8},
+                       "extra":{"message":"review","metadata":{},"severity":"WARNING",
+                                "fingerprint":"x","lines":"sensitive source"}}],
+                       "errors":[],"paths":{"scanned":["src/example.py"]},"engine_requested":"OSS"}
+
+    def parse(self):
+        import json
+        from holding.code_intelligence import consume_semgrep_report
+        return consume_semgrep_report(json.dumps(self.report).encode(), observed_exit_code=1,
+            expected_rules_sha256=self.rules.expected_sha256,
+            observed_rules_sha256=self.rules.expected_sha256)
+
+    def test_native_scan_is_advisory_and_tracks_coverage(self):
+        result = self.parse()
+        self.assertEqual(result.status, "ADVISORY_FINDINGS")
+        self.assertEqual(result.scanned_files, 1)
+        self.assertEqual(result.scan_coverage, "REPORTED_FILES_ONLY")
+        self.assertFalse(result.can_certify or result.can_promote_mission)
+        self.assertNotIn("sensitive source", repr(result))
+        self.report["paths"]["skipped"] = [{"path":"src/other.py","reason":"too_large"}]
+        self.assertEqual(self.parse().status, "ADVISORY_PARTIAL")
+
+    def test_native_scan_rejects_bad_scope_and_positions(self):
+        from holding.code_intelligence import CodeIntelligenceError
+        self.report["paths"]["scanned"] = ["../other.py"]
+        with self.assertRaises(CodeIntelligenceError):
+            self.parse()
+        self.report["paths"]["scanned"] = ["src/other.py"]
+        with self.assertRaises(CodeIntelligenceError):
+            self.parse()
+        self.report["paths"]["scanned"] = ["src/example.py"]
+        self.report["results"][0]["end"]["col"] = 0
+        with self.assertRaises(CodeIntelligenceError):
+            self.parse()
+
+    def test_host_scan_requires_grant_pin_and_isolation(self):
+        import json
+        from holding.bounded_process import ProcessResult
+        from holding.code_intelligence import run_semgrep_scan, CodeIntelligenceError
+        def scan(**changes):
+            kwargs = dict(executable_pin=self.exe,rules_pin=self.rules,root=self.root,
+                          target_path="src",timeout_seconds=10,read_permission=True,
+                          isolation_check=lambda:True)
+            return run_semgrep_scan(**{**kwargs,**changes})
+        with patch("holding.bounded_process.run_bounded") as runner:
+            for changes in ({"read_permission":False},{"isolation_check":lambda:False}):
+                with self.assertRaises(CodeIntelligenceError):
+                    scan(**changes)
+            runner.assert_not_called()
+            runner.return_value = ProcessResult(1,json.dumps(self.report).encode(),b"secret")
+            result = scan()
+            self.assertEqual(result.status,"ADVISORY_FINDINGS")
+            self.assertIn("--strict",runner.call_args.args[0])
+            self.assertNotIn("GITHUB_TOKEN",runner.call_args.kwargs["environment"])
+            self.report["results"] = []
+            self.report["paths"]["scanned"] = ["other/file.py"]
+            runner.return_value = ProcessResult(0,json.dumps(self.report).encode(),b"")
+            with self.assertRaisesRegex(CodeIntelligenceError,"escaped"):
+                scan()
+            runner.reset_mock()
+            self.rules.executable.write_bytes(b"modified")
+            with self.assertRaises(CodeIntelligenceError):
+                scan()
+            runner.assert_not_called()
+
+
+class WorkerToolPreflightTests(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        from holding.mcp_local_inventory import PinnedLocalPlugin
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.file = Path(self.tmp.name).resolve() / "tool.exe"
+        self.file.write_bytes(b"verified plugin executable file")
+        self.pin = PinnedLocalPlugin("test-local", "1.0", self.file,
+                                     hashlib.sha256(self.file.read_bytes()).hexdigest())
+
+    def test_worker_projection_does_not_infer_runtime_readiness(self):
+        from holding.tool_registry import validate_tool_registry
+        from holding.mcp_local_inventory import PinnedLocalPlugin, inspect_worker_tools
+        registry = validate_tool_registry(
+            (Path(__file__).resolve().parents[1] / "config" / "tool_registry.json").read_bytes())
+        policy = registry.tools[0]
+        pin = PinnedLocalPlugin(policy.tool_id, self.pin.declared_version,
+                                self.file, self.pin.expected_sha256)
+        first = inspect_worker_tools(registry, worker_id="pc-one", pins=(pin,))
+        second = inspect_worker_tools(registry, worker_id="pc-two", pins=())
+        self.assertEqual(len(first), len(registry.tools))
+        self.assertEqual(first[0].binary_state, "BINARY_VERIFIED")
+        self.assertEqual(second[0].binary_state, "UNOBSERVED")
+        self.assertEqual(first[0].capabilities, policy.capabilities)
+        self.assertEqual(first[0].worker_id, "pc-one")
+        self.assertFalse(hasattr(first[0], "permissions"))
+        with self.assertRaises(ValueError):
+            inspect_worker_tools(registry, worker_id="../bad", pins=(pin,))
+        unknown = PinnedLocalPlugin("not-a-canonical-owner", "1.0", self.file, self.pin.expected_sha256)
+        with self.assertRaises(ValueError):
+            inspect_worker_tools(registry, worker_id="pc-one", pins=(unknown,))
+        self.file.write_bytes(b"changed")
+        self.assertEqual(inspect_worker_tools(registry, worker_id="pc-one",
+            pins=(pin,))[0].binary_state, "HASH_MISMATCH")
+
+    def test_growth_during_hash_read_is_bounded(self):
+        from unittest.mock import patch
+        from holding.mcp_local_inventory import inspect_pinned_plugin
+        import os
+        real_fdopen = os.fdopen
+        file_path = self.file
+
+        class GrowingFile:
+            def __init__(self, handle):
+                self.handle = handle
+                self.read_sizes = []
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                self.handle.close()
+            def fileno(self):
+                return self.handle.fileno()
+            def read(self, size):
+                self.read_sizes.append(size)
+                data = self.handle.read(size)
+                if len(self.read_sizes) == 1:
+                    with file_path.open("ab") as writer:
+                        writer.write(b"more")
+                return data
+
+        wrapped = []
+        def open_growing(fd, mode):
+            reader = GrowingFile(real_fdopen(fd, mode))
+            wrapped.append(reader)
+            return reader
+        with patch("holding.mcp_local_inventory.os.fdopen", side_effect=open_growing):
+            result = inspect_pinned_plugin(self.pin)
+        self.assertEqual(result.binary_state, "CHANGED_DURING_READ")
+        self.assertEqual(wrapped[0].read_sizes, [len(b"verified plugin executable file"), 1])
+
+
 if __name__ == "__main__":
     unittest.main()
