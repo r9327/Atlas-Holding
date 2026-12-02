@@ -178,6 +178,20 @@ collecte d'objets orphelins et concurrence interprocessus restent à
 traiter séparément. Tests ajoutés, statut PARTIAL, aucun gain temporel
 chiffré sans exécution.
 
+## Implémentation partielle — HOPT-012/036/040, processus bornés
+
+Le superviseur `holding/bounded_process.py` possède désormais la capture
+des deux pipes avec budget d'octets strict, réveil sur débordement,
+arrêt des descendants avant livraison du résultat. Suppression des deux
+fichiers temporaires de capture par invocation ; le chemin
+`probe_process.run_probe` devient un adaptateur texte de ce propriétaire,
+sans seconde implémentation Win32 Job. Exceptions timeout/IO et sortie
+texte de l'inventaire préservées. Les processus sont des outils de confiance :
+le groupe POSIX/Job Windows n'est pas une isolation réseau ou filesystem.
+Tests de processus réels (sorties exactes, débordements, descendants,
+aucun fichier temporaire de capture) dans la suite inventaire existante ;
+aucune mesure native globale RAM/CPU/latence annoncée. PARTIAL.
+
 ## Suivi
 
 Chaque HOPT-001…047 doit passer à `VERIFIED`, `IMPLEMENTED`, `BLOCKED` ou `NOT_APPLICABLE` avec propriétaire, test, preuve, SHA, éventuel A/B, et statut Windows. Aucune ligne fermée avec seulement une promesse. **Aucun code/runtime/benchmark n'a été modifié ou exécuté lors de l'écriture de ce dossier.**

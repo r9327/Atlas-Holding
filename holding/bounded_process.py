@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
-import tempfile
+import threading
 import time
 
 
@@ -14,6 +14,10 @@ CREATE_SUSPENDED = 0x00000004
 
 
 class BoundedProcessError(RuntimeError):
+    pass
+
+
+class BoundedProcessTimeout(BoundedProcessError):
     pass
 
 
@@ -179,55 +183,105 @@ def run_bounded(
         raise BoundedProcessError("Invalid bounded process request")
     job = _WindowsJob() if os.name == "nt" else None
     process = None
-    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+    readers: list[threading.Thread] = []
+    output = [bytearray(), bytearray()]
+    overflow = [False, False]
+    failures = [False, False]
+    wake = threading.Event()
+    tree_killed = False
+
+    def stop_tree() -> None:
+        nonlocal tree_killed
+        if process is None or tree_killed:
+            return
+        tree_killed = True
+        if job is not None:
+            job.terminate()
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def drain(stream, index: int, limit: int) -> None:
+        bucket = output[index]
         try:
-            process = subprocess.Popen(
-                argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-                stdout=stdout, stderr=stderr, shell=False,
-                start_new_session=(os.name != "nt"),
-                creationflags=(
-                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | CREATE_SUSPENDED
-                    if os.name == "nt" else 0
-                ),
-            )
-            if job is not None:
-                job.attach_and_resume(process)
-            started = time.monotonic()
-            while process.poll() is None:
-                if time.monotonic() - started > timeout_seconds:
-                    raise BoundedProcessError("Process timed out")
-                if os.fstat(stdout.fileno()).st_size > stdout_limit:
-                    raise BoundedProcessError("Process stdout exceeded size limit")
-                if os.fstat(stderr.fileno()).st_size > stderr_limit:
-                    raise BoundedProcessError("Process stderr exceeded size limit")
-                time.sleep(0.02)
-            if os.fstat(stdout.fileno()).st_size > stdout_limit:
-                raise BoundedProcessError("Process stdout exceeded size limit")
-            if os.fstat(stderr.fileno()).st_size > stderr_limit:
-                raise BoundedProcessError("Process stderr exceeded size limit")
-            stdout.seek(0)
-            stderr.seek(0)
-            return ProcessResult(process.returncode, stdout.read(), stderr.read())
-        except BaseException:
-            if job is not None:
-                job.terminate()
-            elif process is not None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            if process is not None and process.poll() is None:
-                process.kill()
-                process.wait()
-            raise
+            while True:
+                # Read only one byte beyond the limit. No file on disk and no
+                # capture of arbitrarily large writes from either pipe.
+                remaining = limit - len(bucket)
+                chunk = stream.read1(min(65536, remaining + 1))
+                if not chunk:
+                    break
+                if len(chunk) > remaining:
+                    overflow[index] = True
+                    wake.set()
+                    break
+                bucket.extend(chunk)
+        except (OSError, ValueError):
+            failures[index] = True
+            wake.set()
         finally:
+            stream.close()
+
+    def check_output() -> None:
+        for index, name in enumerate(("stdout", "stderr")):
+            if overflow[index]:
+                raise BoundedProcessError(f"Process {name} exceeded size limit")
+            if failures[index]:
+                raise BoundedProcessError(f"Process {name} channel failed")
+
+    try:
+        process = subprocess.Popen(
+            argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False,
+            start_new_session=(os.name != "nt"),
+            creationflags=(
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | CREATE_SUSPENDED
+                if os.name == "nt" else 0
+            ),
+        )
+        if job is not None:
+            job.attach_and_resume(process)
+        assert process.stdout is not None and process.stderr is not None
+        for index, (stream, limit) in enumerate(
+                zip((process.stdout, process.stderr), (stdout_limit, stderr_limit))):
+            reader = threading.Thread(target=drain, args=(stream, index, limit), daemon=True)
+            reader.start()
+            readers.append(reader)
+        deadline = time.monotonic() + timeout_seconds
+        while process.poll() is None:
+            check_output()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise BoundedProcessTimeout("Process timed out")
+            wake.wait(min(0.02, remaining))
+        # Kill remaining descendants before accepting the captured bytes.
+        # Otherwise a child could append after the parent's output was checked.
+        stop_tree()
+        join_deadline = time.monotonic() + 1
+        for reader in readers:
+            reader.join(timeout=max(0, join_deadline - time.monotonic()))
+        if any(reader.is_alive() for reader in readers):
+            raise BoundedProcessError("Process descendant kept an output pipe open")
+        check_output()
+        return ProcessResult(process.returncode, bytes(output[0]), bytes(output[1]))
+    finally:
+        try:
+            stop_tree()
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
+        finally:
+            # Close streams only if no reader owns them; a read blocked by
+            # an escaped descendant must not make close() hang the supervisor.
+            if process is not None:
+                for index, stream in enumerate((process.stdout, process.stderr)):
+                    if stream is not None and index >= len(readers):
+                        stream.close()
             if job is not None:
                 job.close()
-            elif process is not None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            if process is not None and process.poll() is None:
-                process.kill()
-                process.wait()
+            join_deadline = time.monotonic() + 1
+            for reader in readers:
+                reader.join(timeout=max(0, join_deadline - time.monotonic()))
