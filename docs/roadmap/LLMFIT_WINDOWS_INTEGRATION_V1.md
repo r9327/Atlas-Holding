@@ -18,6 +18,10 @@ Objectif utilisateur : « Atlas choisit les meilleures IA pour mon PC » ; aucun
 
 Contrat canonique de choix : [`docs/LLM_AUTO_SELECTION.md`](../LLM_AUTO_SELECTION.md). Contrats de livraison : [`docs/PR_02_WINDOWS_BOOTSTRAP.md`](../PR_02_WINDOWS_BOOTSTRAP.md), [`docs/PR_09_EXE_RELEASE.md`](../PR_09_EXE_RELEASE.md), [`docs/WINDOWS_LIVE_ACCEPTANCE.md`](../WINDOWS_LIVE_ACCEPTANCE.md). Les exigences existantes restent prioritaires si une suggestion llmfit les contredit.
 
+## Extension multi-services / workers (issue #64, 02/12/2026)
+
+L'advisor reste facultatif et s'exécute sur le **worker qui porte le matériel**, jamais sur le VPS pour estimer le GPU du PC. Le registre de workers et ses permissions appartiennent à #64 ; réutiliser l'inventaire et `model_selection.py` pour fournir une observation bornée, datée et attribuée au worker. Ne transmettre aucun secret ni inventaire privé inutile. La sélection est par capacité/mission (code, R&D, analyse, document, outils) et ressources disponibles, non par une liste globale de modèles supposés performants. Les commandes et profils llmfit adaptés à d'autres usages doivent être confirmés sur la version réellement épinglée ; à défaut utiliser le benchmark canonique, sans inventer d'option CLI. Le serveur peut rester sans LLM, le PC hors ligne conserve ses modèles et les ordres distants attendent. Aucun choix cloud implicite.
+
 ## Flux attendu
 
 1. **Préflight existant** : obtenir OS, CPU, RAM utilisable, GPU/VRAM réellement libre, disque **sur le volume choisi**, statut/version Ollama et modèles déjà présents. Aucun changement de machine.
@@ -52,6 +56,14 @@ Contrat canonique de choix : [`docs/LLM_AUTO_SELECTION.md`](../LLM_AUTO_SELECTIO
 
 **Lot E — preuves, audit, certification** : tests unitaires/fault-injection, préflight réel Windows, tests de réparation et offline, benchmark Ollama réel, Doctor approprié, audit commit-par-commit, `git diff --check` et tests ciblés. Ne déclencher la certification complète qu'après stabilisation ; vérifier la CI et le parcours utilisateur au SHA final. Une CI verte ne remplace pas le test natif Windows.
 
+## Compléments intégrés aux lots A–E
+
+- **A** : observations liées à l'identité du worker, version/empreinte, RAM/VRAM réellement disponibles et fraîcheur ; absence/obsolescence de l'advisor n'annule pas les preuves valides d'un modèle.
+- **B** : provisionner uniquement le worker autorisé ; rollback local et compatibilité avec #9 ; aucune installation à distance ordonnée par un texte IA. Le VPS n'installe pas automatiquement les modèles.
+- **C** : capacité par service, contexte utile, outils, licences, poids et mémoire de runtime ; pas de modèle proposé uniquement sur une estimation de taille. Le profil de code n'est pas obligatoire pour une mission documentaire.
+- **D** : tests indépendants par service et matériel, arbitrage entre projets, réutilisation d'un modèle sain, une seule inférence lourde selon les ressources ; changement de modèle à un checkpoint sûr, pas au milieu d'une mutation. Coordination avec HOPT-032/033/036/037/043 de #63 pour ne pas dupliquer sélection/benchmark.
+- **E** : comparer modèle conseillé vs modèle retenu et fallback sans llmfit ; test de worker hors ligne, matériel changé, deux missions en concurrence et service non qualifié. Aucune activation cloud ni coût supplémentaire autorisé.
+
 ## Matrice de réception
 
 - [ ] A01 — PC Windows x64 propre : installation utilisateur réussie, choix automatique sans nom de modèle ; téléchargement contrôlé, aucun script distant exécuté.
@@ -70,6 +82,11 @@ Contrat canonique de choix : [`docs/LLM_AUTO_SELECTION.md`](../LLM_AUTO_SELECTIO
 - [ ] A14 — nouvelle RAM/GPU/Ollama/poids : réévaluation non destructive, conservation des preuves et du profil valide.
 - [ ] A15 — ancien préflight et lancement sans llmfit : aucune régression de schéma, installation, permissions ni ressources.
 - [ ] A16 — preuves exact-SHA des tests, audits et qualification native avant Ready/certification/fusion ; aucune case cochée sans preuve.
+
+- [ ] A17 — Inventaire périmé ou d'un autre worker : aucune qualification réutilisée sur le mauvais matériel ; VPS sans GPU n'empêche pas la sélection sur PC.
+- [ ] A18 — Deux types de service avec exigences différentes : sélection sur benchmarks adaptés, aucun fallback vers un modèle non qualifié ou payant.
+- [ ] A19 — Deux missions réclament le même GPU : arbitrage borné, attente visible, aucun OOM volontaire ni redownload ; reprise après libération des ressources.
+- [ ] A20 — Worker déconnecté puis reconnecté, GPU ou version modifiés : réévaluer seulement les preuves touchées ; pas de double provisionnement ni de perte de profil sain.
 
 ## Risques, permissions et décisions
 
