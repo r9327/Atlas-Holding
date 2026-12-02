@@ -236,3 +236,14 @@ apparaît sans ajout de code exécutable. Il refuse un compteur de tokens
 Ollama manquant, ne passe jamais en mode simulé et laisse la mission en
 `QA_PENDING`. Un succès éventuel atteste ce scénario local précis, pas le
 parcours A/B complet ni la certification.
+
+### Premier ordre de l’IA qui contribue au dépôt
+
+Le point d’entrée ouvre d’abord, en lecture seule, le fichier ou le test
+directement lié à la demande. Le mode `--first-order` vérifie le SHA, le
+scope et la présence des contrats sans envoyer leurs contenus. La politique
+de routage est le seul blob qu’il charge pour calculer son plan. Le texte
+intégral des règles reste obligatoire avant l’édition; la liste renvoyée
+n’accorde ni permission ni validation. Sans shell, suivre le même ordre de
+lecture par blobs GitHub épinglés. L’export des contrats et la vérification
+du reçu restent disponibles pour le moment où ils sont nécessaires.

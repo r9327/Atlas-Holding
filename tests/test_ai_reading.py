@@ -483,6 +483,60 @@ class ReadingInventoryTests(unittest.TestCase):
             cwd=Path(ai_reading.__file__).resolve().parents[1],
             input=supplied, capture_output=True, timeout=15)
 
+    def test_first_order_routes_a_real_source_without_loading_contract_contents(self):
+        scope = ("holding/engine.py",)
+        lots = ("docs/roadmap/ACTIVE.md",)
+        with patch.object(ai_reading, "_git", wraps=ai_reading._git) as calls:
+            plan = inventory(self.root, self.sha, "localized_fix", scope, "claude",
+                             lot_paths=lots, first_order=True)
+        self.assertEqual(plan["next_action"],
+                         {"kind": "READ_EXACT_SOURCE", "path": scope[0]})
+        self.assertEqual(plan["kind"], "FIRST_ORDER_READ_ONLY")
+        self.assertTrue(plan["scope_resolved"])
+        self.assertFalse(plan["mutation_authorized"])
+        self.assertNotIn("contract_texts", plan)
+        self.assertNotIn("retrieval_receipt", plan)
+        full = inventory(self.root, self.sha, "localized_fix", scope, "claude",
+                         lot_paths=lots)
+        self.assertEqual(plan["required_before_edit"],
+                         [doc["path"] for doc in full["documents"]])
+        batches = [call for call in calls.call_args_list
+                   if call.args[1:] == ("cat-file", "--batch")]
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0].kwargs["stdin"].splitlines(),
+                         [self.git("rev-parse", self.sha + ":" + PROFILE).encode("ascii")])
+
+    def test_first_order_cli_reports_blockers_and_keep_diagnosis_read_only(self):
+        clean = self.receipt_cli("--first-order")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertLess(len(clean.stdout), 2000)
+        self.assertEqual(json.loads(clean.stdout)["next_action"]["kind"], "READ_EXACT_SOURCE")
+        conflicting = self.receipt_cli("--first-order", "--include-contracts")
+        self.assertEqual(conflicting.returncode, 2)
+        self.assertFalse(conflicting.stdout)
+        unknown = self.receipt_cli("--first-order", path="missing.py")
+        self.assertEqual(unknown.returncode, 2)
+        self.assertEqual(json.loads(unknown.stdout)["next_action"]["kind"],
+                         "LOCATE_SCOPE_READ_ONLY")
+        self.write("untracked.md", "dirty")
+        dirty = self.receipt_cli("--first-order")
+        self.assertEqual(dirty.returncode, 2)
+        self.assertEqual(json.loads(dirty.stdout)["next_action"]["kind"],
+                         "INSPECT_WORKTREE_DIFF_READ_ONLY")
+        self.commit()
+        stale = self.receipt_cli("--first-order")
+        self.assertEqual(stale.returncode, 2)
+        self.assertEqual(json.loads(stale.stdout)["next_action"]["kind"],
+                         "RECHECK_CANDIDATE_SHA")
+        (self.root / OPERATING_CONTRACT).unlink()
+        sha = self.commit()
+        missing = self.receipt_cli("--first-order", sha=sha)
+        self.assertEqual(missing.returncode, 2)
+        data = json.loads(missing.stdout)
+        self.assertEqual(data["missing_contracts"], [OPERATING_CONTRACT])
+        self.assertEqual(data["next_action"]["kind"], "RESOLVE_MISSING_CONTRACTS_READ_ONLY")
+        self.assertFalse(data["mutation_authorized"])
+
     def test_cli_verifies_a_standalone_receipt_without_granting_write(self):
         emitted = self.receipt_cli("--receipt-only")
         self.assertEqual(emitted.returncode, 0, emitted.stderr)

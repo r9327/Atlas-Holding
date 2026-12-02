@@ -2,6 +2,13 @@
 
 Ce document est l'entrée canonique pour les contributions IA au dépôt **Atlas-Holding**. Lire AGENTS.md, docs/AGENT_OPERATING_CONTRACT.md, ZERO_TRUST_RULES.md et les contrats applicables avant une édition non triviale. Les missions dans Dof-Atlas restent gouvernées par ses propres règles au SHA courant.
 
+## Premier ordre
+
+1. Épingler le SHA et ouvrir le premier fichier ou test qui permet de diagnostiquer la demande. Ce premier acte est en lecture seule; inutile de charger tous les contrats pour l'effectuer.
+2. Avec shell, lancer `python -B -X utf8 -m tools.ai_reading --sha SHA --task localized_fix --path FICHIER --first-order`. Adapter le type de tâche et répéter `--path` ou `--lot` si besoin. La sortie indique la prochaine lecture et la liste des textes requis avant édition, sans exporter leurs contenus.
+3. Avec GitHub seul, lire le fichier au SHA épinglé, puis les contrats obligatoires d'AGENTS.md et ceux du lot, par blobs au même SHA. Si un texte manque, poursuivre le diagnostic indépendant et suspendre la seule mutation concernée.
+4. Avant la première écriture, lire les textes applicables en entier et suivre la boucle ci-dessous. Le mode `--include-contracts` est une exportation explicite; ne pas l'utiliser comme étape de démarrage. Aucun reçu ne donne un droit d'écriture.
+
 ## Boucle de travail obligatoire
 
 1. Identifier le SHA candidat, le périmètre, les tests et les propriétaires actuels. Lire le code avant de modifier.

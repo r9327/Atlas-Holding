@@ -367,16 +367,60 @@ def _compare_contracts(root: Path, previous_sha: str,
     }
 
 
+def _first_order_plan(root: Path, sha: str, task: str, risk: str, provider: str,
+                      paths: tuple[str, ...], checked: dict[str, str],
+                      selected: tuple[str, ...], unresolved_paths: list[str],
+                      lot_paths: tuple[str, ...]) -> dict:
+    # Only validate paths in the committed tree. Do not fetch a source or
+    # rules blob here: the first useful read belongs to the calling agent.
+    available = _tree_blobs(root, sha, selected)
+    missing = [path for path in selected if path not in available]
+    clean = not _git(root, "status", "--porcelain", "--untracked-files=normal")
+    current = _git(root, "rev-parse", "--verify", "HEAD").strip() == sha.encode()
+    resolved = bool(paths) and not unresolved_paths and not missing
+    exact_source = next((path for path in paths if path in checked), None)
+    if not current:
+        action = {"kind": "RECHECK_CANDIDATE_SHA"}
+    elif not clean:
+        action = {"kind": "INSPECT_WORKTREE_DIFF_READ_ONLY"}
+    elif missing:
+        action = {"kind": "RESOLVE_MISSING_CONTRACTS_READ_ONLY"}
+    elif exact_source is not None:
+        action = {"kind": "READ_EXACT_SOURCE", "path": exact_source}
+    else:
+        action = {"kind": "LOCATE_SCOPE_READ_ONLY"}
+    return {
+        "kind": "FIRST_ORDER_READ_ONLY",
+        "commit": sha,
+        "task": task,
+        "advisory_risk": risk,
+        "provider": provider,
+        "next_action": action,
+        "required_before_edit": list(selected),
+        "missing_contracts": missing,
+        "unresolved_paths": unresolved_paths,
+        "lot_paths": list(dict.fromkeys(lot_paths)),
+        "head_matches": current,
+        "worktree_clean": clean,
+        "scope_resolved": resolved,
+        "selected_contract_texts": "NOT_RETRIEVED",
+        "mutation_authorized": False,
+    }
+
+
 def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
               provider: str = "none", *, bootstrap: bool = False,
               include_contracts: bool = False,
               previous_sha: str | None = None,
-              lot_paths: tuple[str, ...] = (), receipt: bool = False) -> dict:
+              lot_paths: tuple[str, ...] = (), receipt: bool = False,
+              first_order: bool = False) -> dict:
     """Inventory a Holding contribution at an exact commit, not a target mission.
 
     Retrieval proves neither reading by an agent nor permission to mutate.
     No project rules, provider token telemetry, or runtime preflight is inferred.
     """
+    if first_order and (bootstrap or include_contracts or receipt or previous_sha is not None):
+        raise ReadingError("First-order output cannot include document contents or receipts")
     if (len(paths) > MAX_SCOPE_PATHS or len(lot_paths) > MAX_LOT_PATHS
             or any(not isinstance(path, str) or len(path) > MAX_PATH_LENGTH
                    for path in (*paths, *lot_paths))):
@@ -420,6 +464,9 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         selected.extend(SPECIALIZED)
     selected.extend(lot_paths)
     selected = tuple(dict.fromkeys(selected))
+    if first_order:
+        return _first_order_plan(root, sha, task, risk, provider, paths, checked, selected,
+                                 unresolved_paths, lot_paths)
     retrieved_by_path = {
         doc.path: (doc, text) for doc, text in _documents(
             root, sha, tuple(path for path in selected if path != PROFILE),
@@ -514,6 +561,8 @@ def main() -> int:
     parser.add_argument("--lot", action="append", default=[],
                         help="Include an exact versioned roadmap document (repeatable)")
     receipts = parser.add_mutually_exclusive_group()
+    receipts.add_argument("--first-order", action="store_true",
+                          help="Plan the first read without fetching all selected rule texts")
     receipts.add_argument("--receipt", action="store_true",
                           help="Include exact document and section retrieval metadata")
     receipts.add_argument("--receipt-only", action="store_true",
@@ -521,9 +570,9 @@ def main() -> int:
     receipts.add_argument("--verify-receipt", action="store_true",
                           help="Read receipt on stdin; require clean exact HEAD and resolved scope")
     args = parser.parse_args()
-    if (args.receipt_only or args.verify_receipt) and (
+    if (args.first_order or args.receipt_only or args.verify_receipt) and (
             args.bootstrap or args.include_contracts or args.previous_sha is not None):
-        parser.error("Receipt-only modes cannot be combined with inventory output options")
+        parser.error("First-order and receipt-only modes cannot include inventory output options")
     try:
         if args.verify_receipt:
             try:
@@ -547,11 +596,13 @@ def main() -> int:
         report = inventory(ROOT, args.sha, args.task, tuple(args.path), args.provider,
                            bootstrap=args.bootstrap, include_contracts=args.include_contracts,
                            previous_sha=args.previous_sha, lot_paths=tuple(args.lot),
-                           receipt=args.receipt or args.receipt_only)
+                           receipt=args.receipt or args.receipt_only, first_order=args.first_order)
     except ReadingError as exc:
         parser.exit(2, f"BLOCKED: {exc}\n")
     if args.receipt_only:
         print(_canonical_receipt(report["retrieval_receipt"]).decode("ascii"))
+    elif args.first_order:
+        print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
     else:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if all(report[key] for key in (
