@@ -9,6 +9,11 @@ Transformer la recherche GitHub en **backlog exhaustif, priorisé et vérifiable
 
 Autorités à conserver : [AGENTS.md](../../AGENTS.md), [AI_ENTRYPOINT.md](../../AI_ENTRYPOINT.md), [ZERO_TRUST_RULES.md](../../ZERO_TRUST_RULES.md), [Autonomie V2 et F01–F18](HOLDING_AUTONOMY_V2_2026-10-28.md), [audit du 28/10](../AUDIT_FOLLOWUP_2026-10-28.md), [toolchain](../TOOLCHAIN.md), [MCP local](../LOCAL_MCP.md), [preuves d'efficacité IA](../QUALITY_EFFECTIVENESS_ACCEPTANCE.md). La PR release [#9](https://github.com/r9327/Atlas-Holding/pull/9) reste indépendante, en Draft et sans preuve native supplémentaire attribuée à ce document.
 
+
+## Extension de périmètre — Holding universelle (issue #64, 02/12/2026)
+
+Le catalogue OSS-01…21 et les IDs OS-L01…08 / OS-AC01…14 restent intacts. Le socle universel (#64) possède l'identité projet, les services, le protocole distant et le cycle de mission ; #60 possède seulement l'évaluation et l'adaptation des outils. Les suites Atlas existantes restent obligatoires pour son profil, mais une suite de référence hors Atlas et une mission hors Git sont ajoutées quand la capacité s'y applique. Les outils ne sont pas un prérequis global au premier parcours distant : intégrer au bon propriétaire si le gain est démontré, sinon DEFER/REJECT documenté. Les gates historiques restent actifs.
+
 ## Critères de décision — applicables à chaque candidat
 
 1. Identifier **la responsabilité canonique** et les consommateurs existants ; lire code et tests réels au SHA cible ; déterminer s'il manque une implémentation, seulement un câblage, ou rien.
@@ -113,6 +118,21 @@ Chaque lot est une **proposition technique distincte de cette PR documentaire**.
 - Liens : OSS-19/20/21 ; dépend des baselines OS-L01/04.
 - Étudier sans installer par défaut les concepts OpenHands SDK/LangGraph ; Aider seulement en agent isolé sur worktree jetable et comparaison équitable.
 - **Sortie** : tableau des gains/coûts/risques avec décision ADOPT_COMPONENT / KEEP_EXISTING / DEFER / REJECT et sources vérifiées. Aucun changement de moteur sans mandat et preuve.
+
+### Compléments de réception par lot (même propriétaire et mêmes IDs)
+
+| Lot | Complément obligatoire dans le périmètre applicable | Preuve attendue |
+|---|---|---|
+| OS-L01 | Préflight par projet/service/worker, lieu d'exécution (PC/serveur), version, licence, grants et empreinte ; référence sans Atlas. | Un même outil peut être présent sur un worker et indisponible sur un autre ; aucun faux READY. |
+| OS-L02 | Comparer aussi un dépôt Python non Atlas ; respecter les contrats de ce dépôt, sans imposer Doctor Atlas. | Consommateurs trouvés, patch borné, refus d'accès au projet voisin. |
+| OS-L03 | Découverte et exécution MCP scoped par mission/worker, quotas et données ; aucune ouverture réseau du PC ni autorisation transmise par une réponse d'outil. | Tests croisés de grants, timeout/reconnexion, schéma malveillant, arrêt des descendants. |
+| OS-L04 | Corpus multi-services avec code, recherche et documents ; succès objectif, hallucinations et tool calling ; essais de crash et concurrence du protocole #64, pas de nouveau harness métier. | Résultats cachés, qualité mesurée et rejet de faux PASS. |
+| OS-L05 | Corréler projet/mission/attempt/worker/lease/outil/artefact au journal canonique ; distinguer serveur, PC et modèle. | Reconnexion et logs paginés sans secrets ni données d'un autre projet ; rétention mesurée. |
+| OS-L06 | En plus de Windows, éprouver les capacités web/API utiles (Playwright déjà candidat dans #63, sans installation imposée), dépendances serveur et isolation des artefacts. | Tests navigateur/mobile et API pertinents ; #64 reste propriétaire du comportement, #9 des preuves de distribution. |
+| OS-L07 | Formats, unités, sources et mémoire documentaire indépendants d'un dépôt ; caches/index isolés par projet, ACL, provenance et invalidation. | Corpus hors Git ; import/export sûr ; résultat absent ou simulation non prouvée signalés. |
+| OS-L08 | Comparer avec le moteur universel existant, non avec un prototype sans persistance ; ne pas adopter de deuxième ordonnanceur, registre ou journal. | Décision motivée pour chaque référence sur données mesurées. |
+
+Ces compléments précisent OS-AC02…14 sans les renuméroter. Ils ne donnent aucune permission d'installation, accès réseau ou dépense. Coordination : #63 possède les budgets/observabilité et les évaluations communes, #61 l'advisor matériel, #64 les contrats métier/transport, #9 le packaging natif.
 
 ### Graphe d'ordre minimal
 
