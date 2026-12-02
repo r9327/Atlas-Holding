@@ -99,10 +99,13 @@ def inspect_pinned_plugin(pin: PinnedLocalPlugin) -> LocalPluginObservation:
         latest = pin.executable.lstat()
     except OSError:
         return LocalPluginObservation(*base, "CHANGED_DURING_READ")
-    if (identity(latest) != identity(opened)
-            or latest.st_size != after.st_size
-            or latest.st_mtime_ns != after.st_mtime_ns
-            or latest.st_ctime_ns != after.st_ctime_ns
+    # Compare path observations with path observations, and descriptor
+    # observations with descriptor observations above. Windows stat/fstat
+    # may expose different timestamp precision or creation-time semantics.
+    if (identity(latest) != identity(before)
+            or latest.st_size != before.st_size
+            or latest.st_mtime_ns != before.st_mtime_ns
+            or latest.st_ctime_ns != before.st_ctime_ns
             or getattr(latest, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         return LocalPluginObservation(*base, "CHANGED_DURING_READ")
     if observed != pin.expected_sha256:
