@@ -2,6 +2,10 @@
 
 > **Statut : spécification d'intégration, non implémentée.** Aucun nouveau binaire, moteur de sélection, téléchargement, benchmark ni écran Windows n'est livré par ce seul document. La PR reste **Draft** jusqu'à livraison du code, des tests et des preuves requises.
 
+## Position dans l'ordre actif des PR — 02/12/2026
+
+La [séquence canonique de #65](https://github.com/r9327/Atlas-Holding/blob/feat/holding-universal-hub-64/ROADMAP.md#ordre-de-réalisation) gouverne le développement : capacités et intelligence avant présentation. Étape 4 : qualification automatique des modèles après les fondations #65, en coordination avec les services #60. Étude et inventaire matériel indépendants possibles plus tôt. Aucun choix de modèle autoritaire par llmfit, aucune UI complète avant l'étape 8 ; l'installateur final reste #9. L'ordre interne et toutes les exigences de cette PR restent conservés ; l'ordre de fusion suit les dépendances réelles et les certifications exact-SHA.
+
 ## Décision et périmètre
 
 Ajouter [llmfit](https://github.com/AlexsJones/llmfit), outil tiers MIT, comme **conseiller facultatif et non autoritaire** au premier lancement d'Atlas Holding puis lors d'une réévaluation du matériel. llmfit estime les modèles compatibles avec la machine ; **seuls les tests indépendants de Holding peuvent valider et choisir un modèle**.
