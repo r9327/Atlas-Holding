@@ -75,6 +75,30 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertFalse(result["mutation_authorized"])
         self.assertIsNone(result["provider_tokens"])
 
+    def test_native_script_and_example_profile_routes_keep_full_contracts(self):
+        paths = ("scripts/Run-HoldingLiveAcceptance.ps1", "examples/profiles/python-simple.json")
+        for path in (*paths, "foreign/extra.py", "examples/unknown.py"):
+            self.write(path, "fixture\n")
+        sha = self.commit()
+        for path in paths:
+            with self.subTest(path=path):
+                first = inventory(self.root, sha, "localized_fix", (path,), first_order=True)
+                self.assertTrue(first["scope_resolved"])
+                self.assertEqual(first["next_action"], {"kind": "READ_EXACT_SOURCE", "path": path})
+                self.assertEqual(set(first["required_before_edit"]), set((*CORE, *SPECIALIZED)))
+                self.assertEqual(first["selected_contract_texts"], "NOT_RETRIEVED")
+                self.assertFalse(first["mutation_authorized"])
+                full = inventory(self.root, sha, "localized_fix", (path,), receipt=True)
+                self.assertTrue(full["scope_resolved"])
+                self.assertEqual({d["path"] for d in full["documents"]}, set((*CORE, *SPECIALIZED)))
+                self.assertFalse(full["retrieval_receipt"]["mutation_authorized"])
+        for path in ("scripts/missing.ps1", "scripts/*.ps1", "foreign/extra.py", "examples/unknown.py"):
+            with self.subTest(path=path):
+                first = inventory(self.root, sha, "localized_fix", (path,), first_order=True)
+                self.assertFalse(first["scope_resolved"])
+                self.assertEqual(first["unresolved_paths"], [path])
+                self.assertFalse(first["mutation_authorized"])
+
     def test_unknown_and_glob_expand_not_authorize(self):
         for path in ("../outside", "holding/*.py", "new/unknown.py", "holding/new.py", "holding", "a\\b"):
             with self.subTest(path=path):

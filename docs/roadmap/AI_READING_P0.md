@@ -264,3 +264,19 @@ par le verrou, puis vérifie un résultat et un test fonctionnel identiques.
 Il couvre également un reçu modifié, un SHA obsolète, une mutation hors
 périmètre et la tentative de modification de la structure. Ce n’est pas
 une mesure de qualité d’un modèle fournisseur.
+
+
+### Couverture du routeur de contribution — scripts et profils d'exemple
+
+Le parcours `--first-order` et le reçu reconnaissent maintenant les fichiers
+réguliers versionnés sous `scripts/` et `examples/profiles/`. Le socle et
+l'intégralité des contrats spécialisés restent sélectionnés. Les fichiers
+absents, globaux ou hors des familles connues restent non résolus ; aucun
+reçu ne confère une autorisation. Pas de modification du moteur local.
+
+Régression reproduite avant correction et quatre tests ciblés réussis après
+correction sur dépôts Git fixtures Linux, avec les blobs source de
+`tools/ai_reading.py` et `holding/git_contract_blobs.py` vérifiés. Contrôle
+statique de politique exécuté sur données de fixture, pas sur le checkout
+intégral. Suite complète, Windows natif, A/B fournisseur et certification
+sur le nouveau candidat : NOT_RUN. AIR-003 reste PARTIAL.

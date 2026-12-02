@@ -161,7 +161,8 @@ def _path_scope(path: str, task: str) -> tuple[str, ...] | None:
         # specialized contracts because doc edits can change release rules.
         return SPECIALIZED
     if path.startswith(("holding/", "tests/", "tools/", "docs/roadmap/",
-                        ".ai/", ".agents/", ".github/", "config/")):
+                        ".ai/", ".agents/", ".github/", "config/",
+                        "scripts/", "examples/profiles/")):
         return SPECIALIZED
     return None
 
