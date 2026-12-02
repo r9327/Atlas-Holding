@@ -166,14 +166,23 @@ class GitWorktrees:
                         from .process_agent import LocalProcessAgent
                         LocalProcessAgent._stop_tree(process)
 
-    def inspect_canonical(self) -> None:
-        if self.project_scope is not None:
-            from .project_registry import _check_directory_chain
+    def _verify_scoped_checkout(self) -> Path | None:
+        if self.project_scope is None:
+            return None
+        from .project_registry import ProjectRegistryError, _check_directory_chain
+        try:
             self.project_scope.verify()
-            # No shared Git common directory or linked checkout for a scoped
-            # runtime. Each project's writer lease protects its own checkout.
             git_dir = self.root / ".git"
             _check_directory_chain(git_dir)
+        except (ProjectRegistryError, OSError) as exc:
+            raise GitSafetyError("Project checkout or identity is unsafe") from exc
+        return git_dir
+
+    def inspect_canonical(self) -> None:
+        git_dir = self._verify_scoped_checkout()
+        if git_dir is not None:
+            # No shared Git common directory or linked checkout for a scoped
+            # runtime. Each project's writer lease protects its own checkout.
             common = Path(self._git("rev-parse", "--path-format=absolute",
                                     "--git-common-dir")).resolve(strict=True)
             if common != git_dir:
@@ -219,6 +228,7 @@ class GitWorktrees:
         return Worktree(dest, branch, sha)
 
     def inspect(self, mission_id: str) -> Worktree:
+        git_dir = self._verify_scoped_checkout()
         branch = self._branch(mission_id)
         dest = self.workspace / mission_id
         if dest.is_symlink() or not dest.is_dir() or dest.resolve() != dest:
@@ -229,7 +239,7 @@ class GitWorktrees:
             raise GitSafetyError('Wrong branch')
         common = Path(self._git('rev-parse','--path-format=absolute','--git-common-dir',cwd=dest)).resolve()
         expected_common = Path(self._git('rev-parse','--path-format=absolute','--git-common-dir')).resolve()
-        if common != expected_common:
+        if common != expected_common or (git_dir is not None and expected_common != git_dir):
             raise GitSafetyError('Foreign worktree is not linked to canonical repo')
         ref = self._git('rev-parse','--verify','HEAD',cwd=dest).lower()
         if not _SHA.fullmatch(ref):

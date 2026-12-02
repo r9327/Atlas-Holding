@@ -217,7 +217,8 @@ class DashboardIpcServer:
 
         def open_control():
             from .control import ControlPlane
-            return ControlPlane(database, _project_scope=project_scope)
+            return (ControlPlane(database) if project_scope is None else
+                    ControlPlane(database, _project_scope=project_scope))
 
         def project() -> bytes:
             from .control_center_projection import project_dashboard_snapshot

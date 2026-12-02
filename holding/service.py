@@ -84,8 +84,10 @@ class HoldingService:
             raise AgentUnavailable("Scoped service requires a matching Git adapter")
         self.settings = settings
         self.worker = worker
-        self.engine = HoldingEngine(settings.database, worker, online=online,
-                                    _project_scope=settings.project_scope)
+        self.engine = (HoldingEngine(settings.database, worker, online=online)
+                       if settings.project_scope is None else
+                       HoldingEngine(settings.database, worker, online=online,
+                                     _project_scope=settings.project_scope))
         self._stop = threading.Event()
         self._started = False
         self._recovery_git = recovery_git
@@ -324,10 +326,11 @@ class HoldingService:
         if not self._started or self._dashboard_ipc is not None:
             raise RuntimeError("Dashboard may be enabled once after service start")
         from .dashboard_ipc import DashboardIpcServer
+        scope_args = ({"project_scope": self.settings.project_scope}
+                      if self.settings.project_scope is not None else {})
         server = DashboardIpcServer.for_database(
             self.settings.database, secret=secret, engine_id=engine_id,
-            control_secret=control_secret,
-            project_scope=self.settings.project_scope,
+            control_secret=control_secret, **scope_args,
         )
         try:
             server.start()

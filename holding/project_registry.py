@@ -59,8 +59,8 @@ class ProjectScope:
         """Canonical Git checkout location; provisioning is explicit."""
         return self.root / "checkout"
 
-    def verify(self) -> None:
-        if (self.digest != self.profile.digest
+    def _verify_identity(self) -> None:
+        if (not self.root.is_absolute() or self.digest != self.profile.digest
                 or self.root.name != "p-" + self.profile.name
                 or self.root.parent.name != "project-data"):
             raise ProjectRegistryError("invalid project scope identity")
@@ -72,6 +72,9 @@ class ProjectScope:
         with marker.open("rb") as stream:
             if stream.read(len(expected) + 1) != expected:
                 raise ProjectRegistryError("project scope identity mismatch")
+
+    def verify(self) -> None:
+        self._verify_identity()
         _check_scope_files(self)
         for directory in (self.workspace, self.artifacts):
             if not _safe_existing(directory, directory=True):
@@ -304,6 +307,7 @@ class ProjectRegistry:
             if any(root.iterdir()):
                 raise ProjectRegistryError("unbound project directory is not empty")
             _atomic_write(root, marker, _scope_identity(entry.profile.name, entry.digest))
+        scope._verify_identity()
         _scope_directory(scope.artifacts)
         _scope_directory(scope.workspace)
         scope.verify()

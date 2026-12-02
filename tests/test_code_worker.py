@@ -434,6 +434,13 @@ class ScopedCodeRuntimeTests(unittest.TestCase):
                     self.assertEqual(other.store.mission("same-id").state, "READY")
                 self.assertEqual(list(self.adapters[1].workspace.iterdir()), [])
 
+    def test_scoped_adapter_refuses_checkout_identity_tampering(self):
+        scope = self.settings[0].project_scope
+        (scope.root / "identity").write_text("wrong", encoding="ascii")
+        with self.assertRaisesRegex(GitSafetyError, "identity is unsafe"):
+            self.adapters[0].inspect_canonical()
+        self.assertEqual(list(self.adapters[0].workspace.iterdir()), [])
+
     def test_cross_scope_adapter_rejected_before_agent_launch(self):
         settings = self.settings[0]
         with self.assertRaisesRegex(AgentUnavailable, "different projects"):
