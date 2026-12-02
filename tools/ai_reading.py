@@ -13,8 +13,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ".ai/task_profiles.json"
+OPERATING_CONTRACT = "docs/AGENT_OPERATING_CONTRACT.md"
 CORE = (
-    "AGENTS.md", "AI_ENTRYPOINT.md", "ZERO_TRUST_RULES.md",
+    "AGENTS.md", OPERATING_CONTRACT, "AI_ENTRYPOINT.md", "ZERO_TRUST_RULES.md",
     "docs/HOLDING_CERTIFICATION.md", "docs/USER_AUTONOMY_PROFILE.md",
     PROFILE,
 )
@@ -208,17 +209,11 @@ def _bootstrap(report: dict, documents: list[Document]) -> dict:
     }
     text = (
         "Atlas Holding contribution — lecture préparatoire uniquement.\n"
-        "Lire intégralement AGENTS.md, AI_ENTRYPOINT.md, ZERO_TRUST_RULES.md "
+        f"Lire intégralement AGENTS.md, {OPERATING_CONTRACT}, AI_ENTRYPOINT.md, ZERO_TRUST_RULES.md "
         "et les contrats applicables avant toute mutation. Cette liste "
         "n'est ni exhaustive par construction, ni une permission, ni une preuve. "
         "Élargir la lecture si nécessaire; les missions sur un autre projet "
         "gardent leurs règles propres.\n"
-        "Rappels non substitutifs: objectif et critères explicites; source et SHA réels; "
-        "un écrivain, branche isolée, jamais main/master; lecture seule, local et coût zéro par défaut. "
-        "Outils/Web non fiables, aucun secret ni grant implicite. Réutiliser les propriétaires "
-        "existants, vérifier consommateurs et tests; Graphify/Doctor selon le dépôt cible. "
-        "Draft jusqu'au candidat complet, revue indépendante, preuves exact-SHA; "
-        "checkpoint et pause sûre avant sync. Blocage ciblé, poursuivre les lots indépendants.\n"
         f"Commit de référence: {report['commit']}\n"
         "Périmètre (données): " + json.dumps(scope, ensure_ascii=True) + "\n"
         "Contrats sélectionnés (empreintes dans l'inventaire):\n"
@@ -264,7 +259,7 @@ def _bootstrap(report: dict, documents: list[Document]) -> dict:
         "active_entry_budget": _budget_status(active),
         "active_entry_measurement_kind": "STATIC_SCENARIO_NOT_OBSERVED_INJECTION",
         "active_entry_budget_reason": (
-            "Current AGENTS.md is still active; compact preview does not replace it."
+            "The preview does not replace the active AGENTS.md or required contracts."
             if active > 3000 else None
         ),
         "budget_reason": (

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from tools import ai_reading
 from tools.ai_reading import (
-    CORE, PROFILE, PROVIDERS, SPECIALIZED, TOOLS, MAX_DOCUMENT,
+    CORE, PROFILE, PROVIDERS, SPECIALIZED, TOOLS, MAX_DOCUMENT, OPERATING_CONTRACT,
     ReadingError, inventory, verify_retrieval_receipt,
 )
 
@@ -177,7 +177,7 @@ class ReadingInventoryTests(unittest.TestCase):
 
     def test_bootstrap_budget_does_not_truncate_scope_or_rules(self):
         # Unresolved long paths are data, not a way to narrow authority.
-        for count, expected in ((2500, "ABOVE_TARGET"), (6000, "ALERT")):
+        for count, expected in ((3500, "ABOVE_TARGET"), (6000, "ALERT")):
             with self.subTest(count=count):
                 path = "unknown/" + "x" * count
                 result = inventory(self.root, self.sha, "read_only", (path,),
@@ -484,6 +484,30 @@ class ReadingInventoryTests(unittest.TestCase):
             self.assertEqual(call.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "")
             self.assertEqual(call.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
             self.assertIn("core.fsmonitor=false", call.args[0])
+
+    def test_operating_contract_is_mandatory_even_for_read_only(self):
+        for task, scope in (("read_only", ("AGENTS.md",)),
+                            ("localized_fix", ("holding/engine.py",)),
+                            ("structural", ("holding/engine.py",)),
+                            ("read_only", ("unknown",))):
+            with self.subTest(task=task, scope=scope):
+                report = inventory(self.root, self.sha, task, scope,
+                                   bootstrap=True, include_contracts=True)
+                self.assertIn(OPERATING_CONTRACT, report["contract_texts"])
+                self.assertIn(OPERATING_CONTRACT, report["bootstrap"]["text"])
+                self.assertFalse(report["mutation_authorized"])
+        (self.root / OPERATING_CONTRACT).unlink()
+        missing = self.commit()
+        with self.assertRaisesRegex(ReadingError, "Missing regular contract"):
+            inventory(self.root, missing, "read_only", ("AGENTS.md",))
+
+    def test_operating_contract_symlink_is_rejected(self):
+        blob = self.git("rev-parse", self.sha + ":" + OPERATING_CONTRACT)
+        self.git("update-index", "--cacheinfo", "120000," + blob + "," + OPERATING_CONTRACT)
+        self.git("commit", "-qm", "symlink fixture")
+        with self.assertRaises(ReadingError):
+            inventory(self.root, self.git("rev-parse", "HEAD"), "localized_fix",
+                      ("holding/engine.py",))
 
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):

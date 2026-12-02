@@ -1,6 +1,6 @@
 # Atlas Holding — point d'entrée IA
 
-Ce document est l'entrée canonique pour les contributions IA au dépôt **Atlas-Holding**. Lire AGENTS.md, ZERO_TRUST_RULES.md et les contrats applicables avant une édition non triviale. Les missions dans Dof-Atlas restent gouvernées par ses propres règles au SHA courant.
+Ce document est l'entrée canonique pour les contributions IA au dépôt **Atlas-Holding**. Lire AGENTS.md, docs/AGENT_OPERATING_CONTRACT.md, ZERO_TRUST_RULES.md et les contrats applicables avant une édition non triviale. Les missions dans Dof-Atlas restent gouvernées par ses propres règles au SHA courant.
 
 ## Boucle de travail obligatoire
 
@@ -27,4 +27,4 @@ des synonymes de `CERTIFIED`.
 
 Toute modification des instructions d'agents, profils, skills, plugins, registre, CI ou garde-fous doit examiner les consommateurs directs, commandes existantes, permissions, statut d'implémentation et conflits. Garder une autorité canonique et des pointeurs dans les entrées fournisseur.
 
-Contrats: AGENTS.md (orchestration et sécurité), ZERO_TRUST_RULES.md (règles courtes), docs/TOOLCHAIN.md et docs/LOCAL_MCP.md (outils), docs/HOLDING_CERTIFICATION.md (preuves), docs/QUALITY_RELEASE_GATES.md et docs/WINDOWS_LIVE_ACCEPTANCE.md (acceptation native).
+Contrats: AGENTS.md (entrée), docs/AGENT_OPERATING_CONTRACT.md (orchestration et sécurité, contrat intégral), ZERO_TRUST_RULES.md (règles courtes), docs/TOOLCHAIN.md et docs/LOCAL_MCP.md (outils), docs/HOLDING_CERTIFICATION.md (preuves), docs/QUALITY_RELEASE_GATES.md et docs/WINDOWS_LIVE_ACCEPTANCE.md (acceptation native).

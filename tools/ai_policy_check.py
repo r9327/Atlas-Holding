@@ -6,19 +6,14 @@ from pathlib import Path
 import sys
 
 from holding.tool_registry import ToolRegistryError, validate_tool_registry
+from tools.ai_reading import CORE, OPERATING_CONTRACT, PROVIDERS, SPECIALIZED
 
 ROOT = Path(__file__).resolve().parents[1]
-REQUIRED = (
-    "AGENTS.md", "AI_ENTRYPOINT.md", "ZERO_TRUST_RULES.md", "CLAUDE.md",
-    ".github/copilot-instructions.md", ".ai/README.md", ".ai/task_profiles.json",
-    ".github/pull_request_template.md",
+REQUIRED = tuple(dict.fromkeys((
+    *CORE, *SPECIALIZED, *PROVIDERS.values(),
+    ".ai/README.md", ".github/pull_request_template.md",
     ".github/workflows/holding-pr-certification.yml",
-    "docs/HOLDING_CERTIFICATION.md", "docs/TOOLCHAIN.md", "docs/LOCAL_MCP.md",
-    "config/tool_registry.json",
-    ".agents/skills/evidence-driven-validation/SKILL.md",
-    ".agents/skills/plugin-trust/SKILL.md",
-    ".agents/skills/architecture-impact/SKILL.md",
-)
+)))
 PROFILES = frozenset({"BALANCED_VERIFIED", "QUALITY_FIRST"})
 TASKS = frozenset({
     "read_only", "tiny_edit", "localized_fix", "feature",
@@ -31,8 +26,17 @@ def verify(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     for name in REQUIRED:
         path = root / name
-        if not path.is_file() or not path.read_bytes().strip():
-            errors.append(f"missing or empty contract: {name}")
+        # Reject redirected contracts, including symlinked parent directories.
+        relative = Path(name)
+        if any((root / ancestor).is_symlink() for ancestor in (relative, *relative.parents)
+               if ancestor != Path(".")):
+            errors.append(f"nonregular contract: {name}")
+            continue
+        try:
+            if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+                errors.append(f"missing or empty contract: {name}")
+        except (OSError, UnicodeError):
+            errors.append(f"unreadable contract: {name}")
     if errors:
         return errors
 
@@ -83,9 +87,12 @@ def verify(root: Path = ROOT) -> list[str]:
                     or "\n---\n" not in content):
                 errors.append(f"invalid skill frontmatter: {name}")
 
-    for name in ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"):
+    for name in ("AGENTS.md", *PROVIDERS.values()):
         if "AI_ENTRYPOINT.md" not in (root / name).read_text(encoding="utf-8"):
             errors.append(f"missing agent entrypoint pointer: {name}")
+    for name in ("AGENTS.md", "AI_ENTRYPOINT.md", "ZERO_TRUST_RULES.md", *PROVIDERS.values()):
+        if OPERATING_CONTRACT not in (root / name).read_text(encoding="utf-8"):
+            errors.append(f"missing operating contract pointer: {name}")
 
     workflow = (root / ".github/workflows/holding-pr-certification.yml").read_text(
         encoding="utf-8")

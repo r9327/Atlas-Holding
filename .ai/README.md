@@ -107,3 +107,7 @@ du worktree et conservent les contrôles d'objets. Cela ne transforme pas
 un dépôt/configuration locale non fiable en sandbox : utiliser uniquement
 le worktree contrôlé par le propriétaire existant. L'identité GitHub et
 l'atomicité du préflight runtime ne sont pas attestées par cet outil.
+
+### Point d'entrée compact — candidat Draft
+
+`AGENTS.md` porte l'entrée courte ; `docs/AGENT_OPERATING_CONTRACT.md` contient le texte intégral de l'ancien AGENTS.md sans modification. Lire les deux et les autres contrats obligatoires avant mutation. Le catalogue CORE inclut systématiquement le contrat déplacé, et le contrôle IA existant vérifie les chemins du catalogue et les pointeurs des entrées. Le bootstrap ne répète plus les rappels présents dans AGENTS.md ; il reste consultatif. Aucune activation sur main ni preuve d'injection fournisseur.

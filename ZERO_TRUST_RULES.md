@@ -1,6 +1,6 @@
 # Atlas Holding — règles Zero Trust
 
-Ces règles couvrent les contributions à Holding. AGENTS.md gouverne les agents et les contrats du dépôt cible gouvernent les missions dans Dof-Atlas.
+Ces règles couvrent les contributions à Holding. AGENTS.md et docs/AGENT_OPERATING_CONTRACT.md gouvernent les agents et les contrats du dépôt cible gouvernent les missions dans Dof-Atlas.
 
 1. Lire le SHA, les sources réelles et les tests avant toute édition.
 2. Un seul écrivain sur worktree isolé et branche dédiée; aucune mutation directe de main ni de données utilisateur sans mandat.
