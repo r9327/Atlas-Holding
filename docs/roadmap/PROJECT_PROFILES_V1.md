@@ -123,6 +123,26 @@ des preuves et permissions sur la nouvelle cible restent distincts ; aucune
 installation n'est déplacée automatiquement. Un historique multi-dépôts
 nécessite une migration dédiée, pas un filtrage silencieux.
 
+## HUB-06 — disponibilité et équité du runtime
+
+`StateStore.worker_demand` projette les opérations READY effectivement
+autorisées et sans dépendance non prouvée avant les sondages de rôles.
+C'est une optimisation consultative ; le claim conserve toutes les
+vérifications sous lease. Le routeur ne sonde que ces opérations et une
+seule fois un même adaptateur par observation. Un projet scoped peut
+rester actif avec un modèle indisponible : WAIT_FOR_WORKER, aucune
+consommation du budget de retries ; la récupération et la QA ne sont
+pas suspendues par ce manque. Aucun sondage lors de Pause/STOP/migration.
+`ProjectServicePool` fait tourner 1..16 services existants d'un registre
+commun, un tick par projet, sans dupliquer l'ordonnanceur. Les grants,
+bases, preuves et priorités internes restent isolés. Un projet en panne
+ou occupé ne bloque pas les suivants. Un verrou fichier distinct
+`.model-dispatch.lock` sérialise les appels de génération des codeurs
+scoped coopérants du registre, y compris entre processus. Ce n'est pas
+une preuve d'exclusivité GPU/Ollama, de déchargement mémoire, de débit
+ou de parallélisme natif ; l'hôte doit encore qualifier les ressources,
+le pacing, la reprise et les services distants.
+
 ## Tests
 - Profil valide Atlas ; profil simple Python fictif indépendant avec tests/build ; profil malformé refusé.
 - Deux projets concurrents : isolation de la mémoire, du cache, du travail Git et des décisions.

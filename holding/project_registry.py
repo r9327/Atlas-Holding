@@ -28,6 +28,10 @@ class ProjectRegistryError(ValueError):
     """Invalid registry state or unauthorized mutation request."""
 
 
+class ProjectRegistryBusy(ProjectRegistryError):
+    """Another cooperating process owns this resource lock."""
+
+
 @dataclass(frozen=True, slots=True)
 class ProfileEntry:
     profile: ProjectProfile
@@ -211,14 +215,15 @@ def _atomic_write(folder: Path, location: Path, serialized: bytes) -> None:
 
 
 @contextmanager
-def _registry_lock(folder: Path):
-    """Fail closed if another process is changing profile selection.
+def _registry_lock(folder: Path, *, lock_name: str = ".project-registry.lock"):
+    """Fail closed when another cooperating process holds this file lock.
 
-    Win32 byte locks and POSIX flock both protect read-modify-write. The
-    lockfile is held only for short local config operations, never model work.
+    The registry lock and the model-dispatch slot are independent resources.
     """
+    if lock_name not in {".project-registry.lock", ".model-dispatch.lock"}:
+        raise ProjectRegistryError("Unknown project lock resource")
     _check_registry_root(folder)
-    lockfile = folder / ".project-registry.lock"
+    lockfile = folder / lock_name
     _safe_existing(lockfile)
     with lockfile.open("a+b") as handle:
         handle.seek(0, os.SEEK_END)
@@ -234,7 +239,7 @@ def _registry_lock(folder: Path):
                 import fcntl
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise ProjectRegistryError("another registry writer is active") from exc
+            raise ProjectRegistryBusy("another registry writer is active") from exc
         try:
             yield
         finally:
@@ -244,6 +249,18 @@ def _registry_lock(folder: Path):
             else:
                 import fcntl
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def project_model_slot(scope: ProjectScope):
+    """One managed inference dispatch per registry, across daemon processes.
+
+    This is not a GPU reservation or proof that an external Ollama server
+    unloaded prior models; independent native resource gates still apply.
+    """
+    scope.verify()
+    with _registry_lock(scope.root.parent, lock_name=".model-dispatch.lock"):
+        yield
 
 
 def _exclusive_registry_write(method):

@@ -78,6 +78,10 @@ la mission sans consommer son budget de retries. Les routes effectivement
 utilisées sont journalisées (digest, pas de prompt). Un pin sain reste
 qualifié même si un autre modèle obtient un meilleur score ; aucune bascule
 à chaud ni nouveau téléchargement. Le SHA de benchmark désigne la fixture
-indépendante, pas chaque commit candidat. Tests de fixtures seulement ;
+indépendante, pas chaque commit candidat. La demande réelle de missions
+scoped limite les sondages de rôles. Le verrou de génération interprojets
+dans un registre et le multiplexage round-robin empêchent les appels
+codeurs coopérants simultanés ; le nombre de modèles effectivement chargés
+par Ollama reste à qualifier nativement. Tests de fixtures seulement ;
 ni runner de benchmark indépendant réel, ni raccordement setup #9,
 ni requalification native Ollama/GPU ne sont revendiqués. #61 reste advisor.

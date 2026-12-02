@@ -28,6 +28,10 @@ class WorkerDeferred(RuntimeError):
     """A safe precondition is temporarily absent; consume no retry budget."""
 
 
+class WorkerUnavailable(WorkerDeferred):
+    """A trusted role is unavailable, rather than a network wait."""
+
+
 class WorkerInspectionRequired(RuntimeError):
     """A mutation may have happened and must never be replayed blindly."""
 
@@ -174,8 +178,14 @@ class HoldingEngine:
                 raise TypeError('Trusted worker returned an unsupported outcome')
             self.store.checkpoint(
                 mission.id, outcome, lease_owner=self.lease.owner)
-        except (LocalServiceUnavailable, AgentModelUnavailable) as deferred:
-            self.store.defer_running(mission.id, type(deferred).__name__, lease_owner=self.lease.owner)
+        except (LocalServiceUnavailable, AgentModelUnavailable, WorkerUnavailable) as deferred:
+            try:
+                self.store.defer_running(mission.id, type(deferred).__name__, lease_owner=self.lease.owner)
+            except StoreError as fence:
+                if str(fence) != "DAEMON_LEASE_LOST":
+                    raise
+                self._stop.set()
+                return Tick("LEASE_LOST", mission.id, "Lease lost during worker deferral")
             return Tick("WAIT_FOR_WORKER", mission.id, str(deferred))
         except WorkerDeferred as deferred:
             self.store.defer_running(

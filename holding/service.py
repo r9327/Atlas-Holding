@@ -276,7 +276,13 @@ class HoldingService:
                 expected_account_id=expected_account_id)
             self.engine.online = self._github_health.online
 
+    def _demand_routing(self) -> bool:
+        return (self.settings.project_scope is not None
+                and isinstance(self.worker, OperationWorkerRouter))
+
     def _available_operations(self) -> frozenset[str] | None:
+        if self._demand_routing():
+            return self.worker.available_operations(demand=self.engine.store.worker_demand())
         provider = getattr(self.worker, 'available_operations', None)
         if not callable(provider):
             return self.engine.supported_operations
@@ -326,7 +332,9 @@ class HoldingService:
         # a health subprocess. The supervisor may boot suspended so its
         # Control Center can later issue Resume without requiring model access.
         suspended = self.engine.store.background_suspended()
-        if not suspended:
+        # Scoped supervisors can remain available with no healthy model:
+        # only a claimed, authorized mission requires that role.
+        if not suspended and not self._demand_routing():
             available = self._available_operations()
             if (available is not None and not available
                     or not self._worker_ready(available)):
@@ -403,6 +411,22 @@ class HoldingService:
         """Cooperative shutdown: no DB operations inside a signal handler."""
         self._stop.set()
 
+    def _maintain_queue(self) -> Tick | None:
+        """Recover/repair on the owning lease without needing an idle model."""
+        try:
+            if self._recovery_git is not None:
+                self._recover_new_interruptions()
+            if self._qa_repair is not None:
+                self._qa_repair.requeue_one()
+            if self.engine.store.local_resource is not None:
+                self.engine.store.recover_local_services(lease_owner=self.engine.lease.owner)
+        except (LeaseError, StoreError) as failure:
+            if isinstance(failure, StoreError) and str(failure) != "DAEMON_LEASE_LOST":
+                raise
+            self._refresh_local_mcp(allowed=False, resources_safe=False)
+            return Tick("LEASE_LOST", None, "Lease lost during recovery or QA repair")
+        return None
+
     def run(self, *, max_ticks: int | None = None) -> Tick:
         if not self._started:
             raise RuntimeError("Call start() before run()")
@@ -417,9 +441,9 @@ class HoldingService:
             # Persistent STOP is never delayed by resource pressure or a dead model.
             if self.engine._stop_requested():
                 result = Tick("STOPPED", None, "Stop requested")
-            elif self.engine.store._paused():
-                # Do not even start health probes or models during Pause.
-                result = Tick("WAIT", None, "Holding paused")
+            elif self.engine.store.background_suspended():
+                # Do not probe a paused, stopped or migration-pending project.
+                result = Tick("WAIT", None, "Holding paused or migration pending")
             else:
                 if self._github_health is not None:
                     try:
@@ -438,29 +462,20 @@ class HoldingService:
                 if not resources.safe:
                     result = Tick("RESOURCE_PRESSURE", None, resources.reason)
                 else:
+                    demand_routing = self._demand_routing()
+                    if demand_routing:
+                        maintenance = self._maintain_queue()
+                        if maintenance is not None:
+                            return maintenance
                     available = self._available_operations()
                     if available is not None:
                         self.engine.supported_operations = available
-                    if ((available is None or available)
-                            and self._worker_ready(available)):
-                        if self._recovery_git is not None:
-                            try:
-                                self._recover_new_interruptions()
-                            except LeaseError:
-                                self._refresh_local_mcp(
-                                    allowed=False, resources_safe=False)
-                                return Tick('LEASE_LOST', None, 'Lease lost during recovery')
-                        # Signed QA FAIL may safely requeue the SAME mission on
-                        # a clean exact-SHA branch. Independent missions continue.
-                        if self._qa_repair is not None:
-                            try:
-                                self._qa_repair.requeue_one()
-                            except (LeaseError, StoreError) as failure:
-                                if isinstance(failure, StoreError) and str(failure) != 'DAEMON_LEASE_LOST':
-                                    raise
-                                self._refresh_local_mcp(
-                                    allowed=False, resources_safe=False)
-                                return Tick('LEASE_LOST', None, 'Lease lost during QA repair')
+                    if demand_routing or ((available is None or available)
+                                          and self._worker_ready(available)):
+                        if not demand_routing:
+                            maintenance = self._maintain_queue()
+                            if maintenance is not None:
+                                return maintenance
                         result = self.engine.tick()
                     else:
                         result = Tick("AGENT_UNAVAILABLE", None,
@@ -514,6 +529,94 @@ class HoldingService:
                         self._started = False
 
     def __enter__(self) -> "HoldingService":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+@dataclass(frozen=True)
+class ProjectTick:
+    project_name: str
+    project_digest: str
+    outcome: Tick
+
+
+class ProjectServicePool:
+    """Fair host-side multiplexing of existing scoped service loops.
+
+    No shared mission DB, grants, worker or second engine. One synchronous
+    tick per project in rotation; local priorities remain the engine's job.
+    The host owns pacing and must close the pool on shutdown.
+    """
+
+    def __init__(self, services: tuple[HoldingService, ...]):
+        if (type(services) is not tuple or not 1 <= len(services) <= 16
+                or any(not isinstance(service, HoldingService) or service._started
+                       or service.settings.project_scope is None for service in services)):
+            raise ValueError("Pool requires 1..16 distinct unstarted scoped services")
+        scopes = tuple(service.settings.project_scope for service in services)
+        if (len({scope.digest for scope in scopes}) != len(scopes)
+                or len({scope.root.parent for scope in scopes}) != 1):
+            raise ValueError("Pool must use one registry with unique project identities")
+        for scope in scopes:
+            scope.verify()
+        self._services = services
+        self._cursor = 0
+        self._blocked: dict[int, Tick] = {}
+        self._closed: set[int] = set()
+        self._lock = threading.Lock()
+        self._stopped = False
+
+    def tick(self) -> ProjectTick:
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("Project pool already dispatching")
+        try:
+            if self._stopped:
+                raise RuntimeError("Project pool is closed")
+            index = self._cursor
+            self._cursor = (index + 1) % len(self._services)
+            service = self._services[index]
+            scope = service.settings.project_scope
+            result = self._blocked.get(index)
+            if result is None:
+                try:
+                    if not service._started:
+                        service.start()
+                    result = service.run(max_ticks=1)
+                    if result.action == "LEASE_LOST":
+                        self._blocked[index] = result
+                        self._retire(index)
+                except LeaseError:
+                    # An independently-owned DB is not an excuse to stop
+                    # other projects or steal its lease.
+                    result = Tick("WAIT_FOR_LEASE", None, "Project writer unavailable")
+                except Exception as exc:
+                    # Fail closed for this service, retain its durable state.
+                    result = Tick("BLOCKED", None, "Project runtime: " + type(exc).__name__)
+                    self._blocked[index] = result
+                    self._retire(index)
+            return ProjectTick(scope.profile.name, scope.digest, result)
+        finally:
+            self._lock.release()
+
+    def _retire(self, index: int) -> None:
+        if index not in self._closed:
+            self._closed.add(index)
+            try:
+                self._services[index].close()
+            except Exception:
+                # No new dispatch on a retired service. A failed teardown
+                # is visible instead of masking the first runtime failure.
+                self._blocked[index] = Tick("BLOCKED", None, "Project runtime teardown failed")
+
+    def close(self) -> None:
+        with self._lock:
+            self._stopped = True
+            for index in range(len(self._services)):
+                self._retire(index)
+
+    def __enter__(self) -> ProjectServicePool:
         return self
 
     def __exit__(self, *exc: object) -> None:

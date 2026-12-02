@@ -473,6 +473,78 @@ class ScopedCodeRuntimeTests(unittest.TestCase):
                     self.assertEqual(other.store.mission("same-id").state, "READY")
                 self.assertEqual(list(self.adapters[1].workspace.iterdir()), [])
 
+    def test_scoped_router_probes_only_authorized_ready_demand(self):
+        from unittest.mock import patch
+        settings = self.settings[0]
+        scope = settings.project_scope
+        with ControlPlane.for_project(self.registry, scope.profile.name,
+                                      expected_digest=scope.digest) as control:
+            control.store.revoke("example/project")
+        with HoldingService.from_local_agent(settings, program=self.program, git=self.adapters[0],
+                health_directory=scope.root, online=lambda: False) as service:
+            worker = service.worker._adapters["code"]
+            with patch.object(worker, "ready", side_effect=AssertionError("Unnecessary model health")) as probe:
+                service.start()
+                self.assertEqual(service.run(max_ticks=1).action, "REQUIRES_DECISION")
+                probe.assert_not_called()
+            self.assertEqual(list(scope.workspace.iterdir()), [])
+            with ControlPlane.for_project(self.registry, scope.profile.name,
+                                          expected_digest=scope.digest) as control:
+                control.store.grant_for_onboarding(StandingGrant(
+                    "example/project", frozenset({"code","commit"}), int(time.time())+600))
+            self.assertEqual(service.run(max_ticks=1).action, "QA_PENDING")
+            with patch.object(worker, "ready", side_effect=AssertionError("No READY work")) as probe:
+                self.assertEqual(service.run(max_ticks=1).action, "WAIT")
+                probe.assert_not_called()
+
+    def test_shared_model_dispatch_slot_defers_without_retry(self):
+        from holding.project_registry import project_model_slot
+        settings = self.settings[0]
+        scope = settings.project_scope
+        with HoldingService.from_local_agent(settings, program=self.program, git=self.adapters[0],
+                health_directory=scope.root, online=lambda: False) as service:
+            service.start()
+            with project_model_slot(self.settings[1].project_scope):
+                outcome = service.run(max_ticks=1)
+            self.assertEqual(outcome.action, "WAIT_FOR_WORKER")
+            mission = service.engine.store.mission("same-id")
+            self.assertEqual((mission.state, mission.failures_without_progress), ("READY",0))
+            self.assertEqual(service.run(max_ticks=1).action, "QA_PENDING")
+
+    def test_round_robin_pool_runs_local_service_while_coder_unavailable(self):
+        import hashlib
+        from holding.service import ProjectServicePool
+        from holding.local_service import DOCUMENT_ACCEPTANCE
+        from unittest.mock import patch
+        local = self.registry.register(json.dumps({"schema":"project-profile/v2","kind":"local",
+            "name":"project-local","workspace_dir":"local-data"}))
+        settings = ServiceSettings.for_project(self.registry, local.profile.name, expected_digest=local.digest)
+        scope = settings.project_scope
+        raw = b'[{"id":1,"value":"offline"}]'
+        (scope.workspace/"rows.json").write_bytes(raw)
+        with ControlPlane.for_project(self.registry, local.profile.name, expected_digest=local.digest) as control:
+            control.import_roadmap(json.dumps({"schema":"local-service-roadmap/v1",
+                "project_digest":local.digest,"missions":[{"id":"same-id","operation":"document_import",
+                "acceptance":[DOCUMENT_ACCEPTANCE],
+                "parameters":{"id_field":"id","sources":{"rows.json":hashlib.sha256(raw).hexdigest()}}}]}),
+                source="test")
+            control.store.grant_local_service(frozenset({"document_import"}), expires_epoch=int(time.time())+600)
+        coder = HoldingService.from_local_agent(self.settings[0], program=self.program,
+            git=self.adapters[0], health_directory=self.settings[0].project_scope.root, online=lambda: False)
+        document = HoldingService.from_local_services(settings)
+        with ProjectServicePool((coder,document)) as pool:
+            with patch.object(coder.worker._adapters["code"], "ready", return_value=False):
+                first = pool.tick()
+                self.assertEqual((first.project_name,first.outcome.action), ("project-one","WAIT_FOR_WORKER"))
+                second = pool.tick()
+                self.assertEqual((second.project_name,second.outcome.action), ("project-local","DONE"))
+            third = pool.tick()
+            self.assertEqual((third.project_name,third.outcome.action), ("project-one","QA_PENDING"))
+            self.assertEqual(pool.tick().outcome.action, "COMPLETE")
+            self.assertEqual(document.engine.store.local_service_receipt("same-id")["project_digest"], local.digest)
+        with ControlPlane.for_project(self.registry, local.profile.name, expected_digest=local.digest) as control:
+            self.assertFalse(control.snapshot().daemon_active)
+
     def test_scoped_qa_and_research_refuse_cross_project_consumers(self):
         from holding.git_journal import GitJournal
         from holding.qa_repair import QaRepairCoordinator

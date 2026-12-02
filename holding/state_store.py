@@ -450,6 +450,35 @@ class StateStore:
         if row is None or row["owner"] != lease_owner or row["expires_epoch"] <= int(time.time()):
             raise StoreError("DAEMON_LEASE_LOST")
 
+    def worker_demand(self, *, now_epoch: int | None = None) -> frozenset[str]:
+        """Advisory operation set for health probes; never authorizes a claim.
+
+        This projection does not deserialize the full DAG or load a model.
+        The canonical scheduler still checks all invariants under its lease.
+        """
+        if self.background_suspended():
+            return frozenset()
+        now = int(time.time()) if now_epoch is None else now_epoch
+        rows = self.db.execute("""
+            SELECT DISTINCT m.repo,m.operation
+              FROM missions m
+              JOIN grants g ON g.repo=m.repo AND g.operation=m.operation
+             WHERE m.state='READY' AND m.product_decision_required=0
+               AND m.failures_without_progress<3
+               AND g.enabled=1 AND g.expires_epoch>?
+               AND NOT EXISTS (
+                 SELECT 1 FROM json_each(m.dependencies) d
+                 LEFT JOIN missions p ON p.id=d.value
+                 WHERE p.id IS NULL OR p.state!='DONE'
+                    OR p.candidate_sha='' OR p.candidate_sha!=p.evidence_sha
+               )
+        """, (now,))
+        operations = set()
+        for row in rows:
+            self.require_mission_resource(row["repo"], row["operation"])
+            operations.add(row["operation"])
+        return frozenset(operations)
+
     def claim_next(self, *, online: bool, now_epoch: int | None = None,
                    lease_owner: str | None = None,
                    supported_operations: frozenset[str] | None = None) -> Decision:
