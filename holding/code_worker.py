@@ -16,6 +16,7 @@ import time
 from .autonomy import Mission
 from dataclasses import asdict
 from .executor import AuthorizedGit
+from .contract_scope import ContractRoute, select_contract_paths, routes_document, parse_contract_routes
 from .existing_code import inspect_existing_code, ExistingCodeError
 from .github_pr_inventory import OpenPrInventory
 from .github_pr_changed_paths import PrChangedPaths
@@ -57,7 +58,8 @@ class LocalCodeWorker:
 
     def __init__(self, authorized_git: AuthorizedGit, agent: LocalProcessAgent,
                  *, health_directory: Path, github_pr_observer=None,
-                 required_contract_paths: tuple[str, ...] | None = None):
+                 required_contract_paths: tuple[str, ...] | None = None,
+                 contract_routes: tuple[ContractRoute, ...] = ()):
         if (github_pr_observer is not None
                 and not callable(getattr(github_pr_observer, "observe_open_prs", None))):
             raise CodePlanError("Invalid trusted GitHub PR observer")
@@ -68,6 +70,20 @@ class LocalCodeWorker:
             raise CodePlanError('Trusted explicit contract scope required')
         # The trusted project owner selects these paths; mission/model data
         # never supplies them. None is the legacy, unqualified context path.
+        try:
+            if type(contract_routes) is not tuple or any(type(r) is not ContractRoute
+                                                         for r in contract_routes):
+                raise GitSafetyError('Expected immutable trusted contract routes')
+            if contract_routes:
+                if required_contract_paths is None:
+                    raise GitSafetyError('Trusted contract routes require baseline rules')
+                if len({r.mission_id for r in contract_routes}) != len(contract_routes):
+                    raise GitSafetyError('Duplicate contract route')
+                contract_routes = parse_contract_routes(routes_document(contract_routes),
+                                                        required_contract_paths)
+        except (GitSafetyError, TypeError) as exc:
+            raise CodePlanError('Invalid trusted project contract routing') from exc
+        self.contract_routes = contract_routes
         self.required_contract_paths = required_contract_paths
         self.github_pr_observer = github_pr_observer
         self.git = authorized_git
@@ -176,13 +192,14 @@ class LocalCodeWorker:
         if not self.ready():
             raise AgentProcessError('Agent health check failed')
         # Supervisor, not the model, chooses/reuses the exact worktree.
-        contract_context = None
+        contract_context, route = None, None
         if self.required_contract_paths is None:
             worktree = self.git.create(mission.id)
         else:
             try:
-                worktree, contract_context = self.git.create_with_contracts(
-                    mission.id, self.required_contract_paths)
+                paths, route = select_contract_paths(
+                    self.required_contract_paths, self.contract_routes, mission.id)
+                worktree, contract_context = self.git.create_with_contracts(mission.id, paths)
             except GitSafetyError as exc:
                 raise CodePlanError('Required project context unavailable') from exc
         if self.git.git._git('status', '--porcelain', cwd=worktree.path):
@@ -199,6 +216,8 @@ class LocalCodeWorker:
             raise CodePlanError('Worktree HEAD moved before existing-code discovery')
         if contract_context is not None:
             request['project_contracts'] = contract_context
+        if route is not None:
+            request['approved_patch_paths'] = list(route.patch_paths)
         def read_git(*args: str) -> str:
             return self.git.git._git(*args, cwd=worktree.path)
         try:
@@ -297,8 +316,12 @@ class LocalCodeWorker:
             raise CodePlanError('Agent response contains unsupported actions')
         plan = response['plan']
         files = self._files(plan, worktree.path)
+        if route is not None and any(not route.covers(path) for path, _ in files):
+            raise CodePlanError('Agent patch leaves the enrolled mission scope')
         if self.required_contract_paths is not None:
-            protected = {path.casefold() for path in self.required_contract_paths}
+            all_paths, _ = select_contract_paths(
+                self.required_contract_paths, self.contract_routes, '')
+            protected = {path.casefold() for path in all_paths}
             if any(path.casefold() in protected for path, _ in files):
                 raise CodePlanError('Agent cannot change required project contracts')
         # The operator may have pressed Pause/STOP while the local model

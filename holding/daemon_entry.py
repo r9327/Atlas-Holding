@@ -17,6 +17,7 @@ import re
 import sys
 
 from .dashboard_session import DashboardSessionError, ViewerProgram
+from .contract_scope import ContractRoute, parse_contract_routes
 from .git_worktree import GitSafetyError, GitWorktrees, validate_contract_paths
 from .github_broker_protocol import (
     BrokerFilePin, BrokerGitPushControl, BrokerProcessConfig,
@@ -46,6 +47,16 @@ def _hash_file(path: Path) -> str:
 
 class BootstrapError(RuntimeError):
     pass
+
+
+
+def _unique_installation_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate installer field")
+        fields[key] = value
+    return fields
 
 
 @dataclass(frozen=True)
@@ -85,6 +96,7 @@ class Installation:
     dashboard: "DashboardInstallation | None" = None
     mcp: "McpInstallation | None" = None
     required_contract_paths: tuple[str, ...] | None = None
+    contract_routes: tuple[ContractRoute, ...] = ()
 
     @staticmethod
     def _github_config(info: object) -> GitHubInstallation:
@@ -291,8 +303,9 @@ class Installation:
         if filename.stat().st_size > 32 * 1024:
             raise BootstrapError('Oversized installation config')
         try:
-            info = json.loads(filename.read_text(encoding='utf-8'))
-        except (ValueError, UnicodeError, OSError) as exc:
+            info = json.loads(filename.read_text(encoding='utf-8'),
+                              object_pairs_hook=_unique_installation_fields)
+        except (ValueError, UnicodeError, OSError, RecursionError) as exc:
             raise BootstrapError('Invalid installer config') from exc
         base = {'schema','database','repository','canonical_root','workspace',
                 'health_directory','executable','executable_sha256','arguments',
@@ -307,11 +320,15 @@ class Installation:
             7: {'github', 'dashboard', 'mcp', 'required_contract_paths'},
         }
         if (not isinstance(info, dict) or type(info.get('schema')) is not int
-                or info['schema'] not in extensions
-                or set(info) != base | extensions[info['schema']]):
+                or info['schema'] not in extensions):
             raise BootstrapError('Unknown installer schema or keys')
         schema = info['schema']
-        contract_paths = None
+        expected = base | extensions[schema]
+        if schema == 7 and 'contract_routes' in info:
+            expected.add('contract_routes')
+        if set(info) != expected:
+            raise BootstrapError('Unknown installer schema or keys')
+        contract_paths, routes = None, ()
         if schema == 7:
             raw_paths = info['required_contract_paths']
             if type(raw_paths) is not list:
@@ -319,6 +336,8 @@ class Installation:
             contract_paths = tuple(raw_paths)
             try:
                 validate_contract_paths(contract_paths)
+                if 'contract_routes' in info:
+                    routes = parse_contract_routes(info['contract_routes'], contract_paths)
             except GitSafetyError as exc:
                 raise BootstrapError('Invalid trusted project contract scope') from exc
         locations = {}
@@ -379,7 +398,7 @@ class Installation:
         return cls(locations['database'],info['repository'],locations['canonical_root'],
                    locations['workspace'],locations['health_directory'],exe,checksum,
                    tuple(args),pins,float(info['timeout_seconds']),github,dashboard,mcp,
-                   contract_paths)
+                   contract_paths, routes)
 
     def build_service(self) -> HoldingService:
         git = GitWorktrees(self.canonical_root,self.workspace,self.repository)
@@ -397,7 +416,8 @@ class Installation:
             ServiceSettings(self.database), program=program, git=git,
             health_directory=self.health_directory, online=lambda: False,
             github_pr_observer=control,
-            required_contract_paths=self.required_contract_paths)
+            required_contract_paths=self.required_contract_paths,
+            contract_routes=self.contract_routes)
         if control is not None:
             service.enable_git_push(
                 expected_account_id=self.github.account_id,

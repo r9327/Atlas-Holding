@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
+from .contract_scope import ContractRoute
 import signal
 import threading
 import time
@@ -87,6 +88,7 @@ class HoldingService:
     @classmethod
     def from_local_agent(cls, settings: ServiceSettings, *, program,
                          required_contract_paths: tuple[str, ...] | None = None,
+                         contract_routes: tuple[ContractRoute, ...] = (),
                          git: GitWorktrees, health_directory: Path,
                          online: Callable[[], bool], github_pr_observer=None) -> "HoldingService":
         """Trusted setup only: bind the fixed local binary to leased Git writes.
@@ -132,7 +134,8 @@ class HoldingService:
         worker = LocalCodeWorker(authenticated_git, adapter,
                                  health_directory=health_directory,
                                  github_pr_observer=github_pr_observer,
-                                 required_contract_paths=required_contract_paths)
+                                 required_contract_paths=required_contract_paths,
+                                 contract_routes=contract_routes)
         router = OperationWorkerRouter({'code': worker})
         service.worker = router
         service.engine.worker = router

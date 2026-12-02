@@ -8,6 +8,7 @@ import unittest
 
 from holding.autonomy import Mission, StandingGrant
 from holding.code_worker import CodePlanError, LocalCodeWorker
+from holding.contract_scope import parse_contract_routes
 from holding.daemon_lease import DaemonLease
 from holding.executor import AuthorizedGit
 from holding.git_worktree import GitWorktrees
@@ -171,6 +172,62 @@ print(json.dumps(result))
             worker(Mission('job', REPO))
         self.assertIn('starting project contracts', str(exc.exception.__cause__))
         self.assertFalse((work.path / 'src' / 'feature.py').exists())
+
+    def enrolled_routes(self):
+        for name in ('ui-rules.md', 'data-rules.md'):
+            (self.canonical / name).write_text(name, encoding='utf-8')
+        git(self.canonical, 'add', 'ui-rules.md', 'data-rules.md')
+        git(self.canonical, 'commit', '-m', 'Enroll fixtures for two scopes')
+        return parse_contract_routes({
+            'job': {'patch_paths': ['src/'], 'contracts': ['ui-rules.md']},
+            'another-job': {'patch_paths': ['data/'], 'contracts': ['data-rules.md']},
+        }, ('README.md',))
+
+    def test_mission_route_loads_only_selected_rules_and_refuses_scope_expansion(self):
+        routes = self.enrolled_routes()
+        for path, should_write in (('src-not-related/file.py', False),
+                                   ('SRC/file.py', False), ('src/feature.py', True)):
+            with self.subTest(path=path):
+                worker = self.worker(self.plan(path), contract_mode='ack')
+                worker.required_contract_paths = ('README.md',)
+                worker.contract_routes = routes
+                request = worker.agent.request
+
+                def observe(action, payload, *, cwd):
+                    if action == 'plan_patch':
+                        docs = payload['project_contracts']['documents']
+                        self.assertEqual([doc['path'] for doc in docs],
+                                         ['README.md', 'ui-rules.md'])
+                        self.assertEqual(payload['approved_patch_paths'], ['src/'])
+                    return request(action, payload, cwd=cwd)
+
+                worker.agent.request = observe
+                if should_write:
+                    worker(Mission('job', REPO))
+                else:
+                    with self.assertRaisesRegex(CodePlanError, 'leaves the enrolled'):
+                        worker(Mission('job', REPO))
+                self.assertEqual((self.root / 'trees' / 'job' / path).exists(), should_write)
+
+    def test_unknown_mission_route_loads_all_enrolled_rules(self):
+        self.enrolled_routes()
+        worker = self.worker(self.plan(), contract_mode='ack')
+        worker.required_contract_paths = ('README.md',)
+        worker.contract_routes = parse_contract_routes({
+            'a': {'patch_paths': ['src/'], 'contracts': ['ui-rules.md']},
+            'b': {'patch_paths': ['data/'], 'contracts': ['data-rules.md']},
+        }, worker.required_contract_paths)
+        request = worker.agent.request
+
+        def observe(action, payload, *, cwd):
+            if action == 'plan_patch':
+                self.assertNotIn('approved_patch_paths', payload)
+                self.assertEqual([doc['path'] for doc in payload['project_contracts']['documents']],
+                                 ['README.md', 'ui-rules.md', 'data-rules.md'])
+            return request(action, payload, cwd=cwd)
+
+        worker.agent.request = observe
+        worker(Mission('job', REPO))
 
     def test_real_local_agent_creates_exact_git_commit_not_done(self):
         worker=self.worker(self.plan())

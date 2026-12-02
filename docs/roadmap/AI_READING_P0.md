@@ -170,3 +170,35 @@ La deuxième commande lit sur stdin le JSON généré par la première. Un scope
 différent, un arbre sale, un SHA obsolète ou un reçu modifié aboutissent à un
 blocage, pas à une autorisation. Le contrôle n'atteste pas que l'agent a lu ou
 appliqué les documents.
+
+
+### Routage spécialisé et lecture groupée
+
+L'enrôlement v7 accepte en option une table de routes du propriétaire, sans
+nouveau registre ni dépendance. Exemple de fragment d'installation :
+
+```json
+{
+  "required_contract_paths": ["AGENTS.md", "AI_ENTRYPOINT.md"],
+  "contract_routes": {
+    "guide-ui": {
+      "patch_paths": ["src/ui/", "docs/guide.md"],
+      "contracts": ["docs/rules/ui.md", "docs/rules/accessibility.md"]
+    }
+  }
+}
+```
+
+La mission exacte déclenche la lecture du socle et de ses règles spécialisées
+avant génération. Les répertoires sont explicites, postfixés par `/` ;
+la casse et les limites de répertoire sont vérifiées avant toute écriture.
+Une mission non référencée reçoit l'union des règles configurées, sans ajout
+de permissions. Les règles d'une autre route restent protégées en écriture.
+Le modèle et la roadmap ne choisissent pas ni n'étendent la route ; l'équipe
+du projet reste responsable de déclarer les obligations transitives.
+Un scope inconnu hors configuration ne constitue pas une preuve d'exhaustivité.
+
+Le routeur de contribution et le moteur utilisent le même lecteur d'objets
+Git. En runtime, chaque collecte fait un `ls-tree`, une lecture groupée des
+tailles et une lecture groupée des contenus. Les blobs identiques ne sont lus
+qu'une fois, mais chacun de leurs chemins compte dans le budget transmis.

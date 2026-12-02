@@ -19,6 +19,7 @@ import subprocess
 import sys
 from typing import Mapping
 
+from .contract_scope import parse_contract_routes
 from .git_worktree import GitSafetyError, validate_contract_paths
 from .embedded_python_stage import EmbeddedPythonRelease, verify_staged_embedded_python
 from .windows_runtime_payload import (
@@ -129,7 +130,10 @@ def _read_config(spec: InstalledEngineSpec) -> None:
         if type(paths) is not list or "mcp" not in config:
             raise RuntimeLaunchError("Invalid installed project contract scope")
         try:
-            validate_contract_paths(tuple(paths))
+            baseline = tuple(paths)
+            validate_contract_paths(baseline)
+            if "contract_routes" in config:
+                parse_contract_routes(config["contract_routes"], baseline)
         except GitSafetyError as exc:
             raise RuntimeLaunchError("Invalid installed project contract scope") from exc
     dashboard = config.get("dashboard")

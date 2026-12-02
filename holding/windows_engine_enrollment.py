@@ -15,6 +15,7 @@ import re
 import tempfile
 from typing import Mapping
 
+from .contract_scope import ContractRoute, parse_contract_routes, routes_document
 from .git_worktree import GitSafetyError, validate_contract_paths
 from .windows_runtime_payload import verify_runtime_payload, RuntimePayloadError
 from .embedded_python_stage import (EmbeddedPythonRelease, EmbeddedRuntimeStage,
@@ -46,6 +47,7 @@ class EngineEnrollmentRequest:
     mcp_runtime: EmbeddedRuntimeStage | None = None
     mcp_release: EmbeddedPythonRelease | None = None
     required_contract_paths: tuple[str, ...] | None = None
+    contract_routes: tuple[ContractRoute, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,17 @@ def _validate(request: EngineEnrollmentRequest) -> None:
             validate_contract_paths(request.required_contract_paths)
         except GitSafetyError as exc:
             raise EngineEnrollmentError("Invalid trusted project contract scope") from exc
+    if (type(request.contract_routes) is not tuple
+            or any(type(route) is not ContractRoute for route in request.contract_routes)):
+        raise EngineEnrollmentError("Invalid trusted project contract route")
+    if request.contract_routes:
+        try:
+            if len({r.mission_id for r in request.contract_routes}) != len(request.contract_routes):
+                raise GitSafetyError("Duplicate contract route")
+            parse_contract_routes(routes_document(request.contract_routes),
+                                  request.required_contract_paths)
+        except (GitSafetyError, TypeError) as exc:
+            raise EngineEnrollmentError("Invalid trusted project contract route") from exc
     if (not isinstance(request.agent_arguments, tuple)
             or len(request.agent_arguments) > 8
             or request.agent_argument_pins is None
@@ -270,6 +283,8 @@ def _document(request: EngineEnrollmentRequest) -> bytes:
     if request.required_contract_paths is not None:
         config.update(schema=7, mcp=None,
                       required_contract_paths=list(request.required_contract_paths))
+        if request.contract_routes:
+            config["contract_routes"] = routes_document(request.contract_routes)
     if request.mcp_runtime is not None:
         runtime, release = request.mcp_runtime, request.mcp_release
         config["mcp"] = {

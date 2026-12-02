@@ -12,6 +12,9 @@ import subprocess
 import sys
 
 
+from holding.git_contract_blobs import ContractBlobError, read_contract_blobs
+
+
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ".ai/task_profiles.json"
 OPERATING_CONTRACT = "docs/AGENT_OPERATING_CONTRACT.md"
@@ -94,58 +97,17 @@ def _documents(root: Path, sha: str,
     """Read fixed contract paths in bounded batches, once per unique blob."""
     if not paths:
         return []
-    tree = _tree_blobs(root, sha, paths)
-    by_blob = {}
-    for path in paths:
-        blob = tree.get(path)
-        if blob is None:
-            raise ReadingError(f"Missing regular contract: {path}")
-        by_blob.setdefault(blob, path)
-    query = "".join(blob + "\n" for blob in by_blob).encode("ascii")
-    metadata = _git(root, "cat-file", "--batch-check", stdin=query).splitlines()
-    if len(metadata) != len(by_blob):
-        raise ReadingError("Incomplete contract metadata")
-    sizes = {}
-    for (blob, path), line in zip(by_blob.items(), metadata):
-        match = re.fullmatch(rb"([0-9a-f]{40}) blob ([0-9]+)", line)
-        if not match or match[1] != blob.encode("ascii"):
-            raise ReadingError(f"Invalid contract metadata: {path}")
-        size = int(match[2])
-        if not 0 < size <= MAX_DOCUMENT:
-            raise ReadingError(f"Invalid contract size: {path}")
-        sizes[blob] = size
-    batch = _git(root, "cat-file", "--batch", stdin=query)
-    offset = 0
-    contents = {}
-    for blob, path in by_blob.items():
-        size = sizes[blob]
-        header = f"{blob} blob {size}\n".encode("ascii")
-        if not batch.startswith(header, offset):
-            raise ReadingError(f"Invalid contract batch header: {path}")
-        start = offset + len(header)
-        end = start + size
-        raw = batch[start:end]
-        if len(raw) != size or batch[end:end + 1] != b"\n":
-            raise ReadingError(f"Contract size changed: {path}")
-        if hashlib.sha1(f"blob {size}\0".encode("ascii") + raw,
-                        usedforsecurity=False).hexdigest() != blob:
-            raise ReadingError(f"Contract object mismatch: {path}")
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeError as exc:
-            raise ReadingError(f"Invalid UTF-8 contract: {path}") from exc
-        if not text.strip():
-            raise ReadingError(f"Empty contract: {path}")
-        contents[blob] = (hashlib.sha256(raw).hexdigest(), text, size)
-        offset = end + 1
-    if offset != len(batch):
-        raise ReadingError("Unexpected trailing contract batch data")
-    result = []
-    for path in paths:
-        blob = tree[path]
-        digest, text, size = contents[blob]
-        result.append((Document(path, digest, len(text), size, blob), text))
-    return result
+
+    def read(*args: str, stdin: bytes) -> bytes:
+        return _git(root, *args, stdin=stdin)
+
+    try:
+        blobs = read_contract_blobs(_tree_blobs(root, sha, paths), paths, read,
+                                    max_document=MAX_DOCUMENT)
+    except ContractBlobError as exc:
+        raise ReadingError(str(exc)) from exc
+    return [(Document(blob.path, blob.digest, len(blob.text), blob.size, blob.blob_sha),
+             blob.text) for blob in blobs]
 
 
 def _document(root: Path, sha: str, path: str) -> tuple[Document, str]:

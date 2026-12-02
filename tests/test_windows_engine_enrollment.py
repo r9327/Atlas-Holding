@@ -122,12 +122,16 @@ class EngineEnrollmentTests(unittest.TestCase):
                     EngineEnrollmentError, "contract scope"):
                 self.enroll(request=replace(self.request, required_contract_paths=bad))
         paths = ("AGENTS.md", "docs/rules.md")
+        from holding.contract_scope import ContractRoute
+        routes = (ContractRoute("job", ("src/",), ("docs/specialized.md",)),)
         enrolled = self.enroll(request=replace(
-            self.request, required_contract_paths=paths))
+            self.request, required_contract_paths=paths, contract_routes=routes))
         payload = json.loads(enrolled.config_path.read_bytes())
         self.assertEqual(payload["schema"], 7)
         self.assertIsNone(payload["mcp"])
-        self.assertEqual(Installation.load(enrolled.config_path).required_contract_paths, paths)
+        loaded = Installation.load(enrolled.config_path)
+        self.assertEqual(loaded.required_contract_paths, paths)
+        self.assertEqual(loaded.contract_routes, routes)
         spec = InstalledEngineSpec(
             self.root, self.runtime, enrolled.config_path,
             self.request.viewer_sha256, self.request.engine_sha256,

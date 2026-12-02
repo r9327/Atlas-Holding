@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+
+from .git_contract_blobs import ContractBlobError, read_contract_blobs
 
 _REPO = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 _ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$')
@@ -78,7 +79,7 @@ class GitWorktrees:
             'utf-8', errors='surrogateescape').strip()
 
     def _git_bytes(self, *args: str, cwd: Path | None = None, timeout: int = 30,
-                   local_only: bool = False) -> bytes:
+                   local_only: bool = False, stdin: bytes | None = None) -> bytes:
         """Fixed Git argv, bounded output and a terminated process tree on failure.
 
         A subprocess.run(timeout=...) kills only the direct Git process, while
@@ -86,7 +87,9 @@ class GitWorktrees:
         """
         import time
 
-        if not args or not 1 <= timeout <= 300:
+        if (not args or not 1 <= timeout <= 300
+                or (stdin is not None and (not local_only or not isinstance(stdin, bytes)
+                                           or len(stdin) > 4096))):
             raise GitSafetyError('Git operation must have bounded arguments and timeout')
         environment = {key: value for key, value in os.environ.items()
                        if not key.upper().startswith('GIT_')}
@@ -98,7 +101,15 @@ class GitWorktrees:
             environment.update(GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
         output_cap, error_cap = 4 * 1024 * 1024, 256 * 1024
         process = job = None
-        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            output = stack.enter_context(tempfile.TemporaryFile())
+            errors = stack.enter_context(tempfile.TemporaryFile())
+            input_file = subprocess.DEVNULL
+            if stdin is not None:
+                input_file = stack.enter_context(tempfile.TemporaryFile())
+                input_file.write(stdin)
+                input_file.seek(0)
             try:
                 if os.name == 'nt':
                     from .windows_job import WindowsJob, CREATE_SUSPENDED
@@ -106,7 +117,7 @@ class GitWorktrees:
                 started = time.monotonic()
                 process = subprocess.Popen(
                     [str(self.git_executable), '-C', str(cwd or self.root), *args],
-                    stdout=output, stderr=errors, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=errors, stdin=input_file,
                     env=environment, shell=False,
                     start_new_session=(os.name != 'nt'),
                     creationflags=((getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
@@ -264,46 +275,21 @@ class GitWorktrees:
                 if path in blobs:
                     raise GitSafetyError('Duplicate Git contract entry')
                 blobs[path] = match[1].decode('ascii')
-        if set(blobs) != set(paths):
-            raise GitSafetyError('Required regular contract missing')
-        # Keep the existing agent request and source-context bounds. The
-        # complete serialized request is independently bounded by its owner.
+        def read(*args: str, stdin: bytes) -> bytes:
+            return self._git_bytes(*args, cwd=root, local_only=True, stdin=stdin)
+
+        # The complete serialized request is independently bounded by its owner.
         limit = 64 * 1024
-        contents = {}
-        total = 0
-        documents = []
-        for path in paths:
-            blob = blobs[path]
-            if blob not in contents:
-                size_text = self._git_bytes('cat-file', '-s', blob,
-                                            cwd=root, local_only=True).strip()
-                if not re.fullmatch(rb'[0-9]{1,9}', size_text):
-                    raise GitSafetyError('Invalid contract size metadata')
-                size = int(size_text)
-                if not 0 < size <= limit - total:
-                    raise GitSafetyError('Required contracts exceed context budget')
-                raw = self._git_bytes('cat-file', 'blob', blob,
-                                      cwd=root, local_only=True)
-                if (len(raw) != size or hashlib.sha1(
-                        f'blob {size}\0'.encode('ascii') + raw,
-                        usedforsecurity=False).hexdigest() != blob):
-                    raise GitSafetyError('Required contract object mismatch')
-                try:
-                    text = raw.decode('utf-8')
-                except UnicodeError as exc:
-                    raise GitSafetyError('Required contract is not UTF-8') from exc
-                if not text.strip():
-                    raise GitSafetyError('Required contract is empty')
-                contents[blob] = (text, hashlib.sha256(raw).hexdigest(), size)
-            text, digest, size = contents[blob]
-            total += size
-            if total > limit:
-                raise GitSafetyError('Required contracts exceed context budget')
-            documents.append({'path': path, 'git_blob_sha': blob, 'sha256': digest,
-                              'utf8_bytes': size, 'content': text})
+        try:
+            selected = read_contract_blobs(blobs, paths, read, max_document=limit,
+                                           max_total=limit)
+        except ContractBlobError as exc:
+            raise GitSafetyError(str(exc)) from exc
+        documents = [{'path': doc.path, 'git_blob_sha': doc.blob_sha, 'sha256': doc.digest,
+                      'utf8_bytes': doc.size, 'content': doc.text} for doc in selected]
         return {'repository': self.repository, 'commit': expected_sha,
                 'coverage': 'EXPLICIT_PATHS_ONLY', 'documents': documents,
-                'utf8_bytes': total, 'mutation_authorized': False}
+                'utf8_bytes': sum(doc.size for doc in selected), 'mutation_authorized': False}
 
     def inspect_recovery(self, mission_id: str) -> bool:
         """Only a clean, unchanged worktree is eligible for manual retry.

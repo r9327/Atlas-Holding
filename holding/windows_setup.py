@@ -39,6 +39,7 @@ from .windows_runtime_payload import (
     install_pinned_runtime_pair, verify_runtime_payload, RuntimePayloadError,
     install_pinned_adapter, verify_pinned_adapter,
 )
+from .contract_scope import ContractRoute
 from .windows_engine_enrollment import (
     EngineEnrollmentError, EngineEnrollmentRequest,
     protect_approved_install_root, prepare_protected_engine_roots,
@@ -478,6 +479,7 @@ def configure_and_launch_engine(
     model_name: str | None = None,
     embedded_python_pin: EmbeddedPythonRelease | None = None,
     required_contract_paths: tuple[str, ...] | None = None,
+    contract_routes: tuple[ContractRoute, ...] = (),
 ):
     """Explicit first-run GUI handoff. No model/adapter is silently invented.
 
@@ -579,6 +581,7 @@ def configure_and_launch_engine(
         mcp_runtime=embedded,
         mcp_release=embedded_python_pin,
         required_contract_paths=required_contract_paths,
+        contract_routes=contract_routes,
     )
     receipt = enroll_pinned_engine(request, approved=True)
     if not launch_approved:

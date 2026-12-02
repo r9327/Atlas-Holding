@@ -79,6 +79,10 @@ class OllamaServiceTests(unittest.TestCase):
                 git(canonical, 'add', 'README.md')
                 git(canonical, 'commit', '-m', 'start')
                 git(canonical, 'remote', 'add', 'origin', 'https://github.com/r9327/Dof-Atlas.git')
+                if explicit_contract:
+                    (canonical / 'feature-rules.md').write_text('specialized')
+                    git(canonical, 'add', 'feature-rules.md')
+                    git(canonical, 'commit', '-m', 'Specialized rules fixture')
                 initial_sha = git(canonical, 'rev-parse', 'HEAD')
                 script = root / 'ollama_protocol.py'
                 shutil.copy2(ollama_protocol.__file__, script)
@@ -110,6 +114,9 @@ class OllamaServiceTests(unittest.TestCase):
                                       'executable_sha256': pinned['executable_sha256'],
                                       'script': None, 'script_sha256': None,
                                       'readonly': True,
+                                  }, contract_routes={
+                                      'job': {'patch_paths': ['src/'],
+                                              'contracts': ['feature-rules.md']},
                                   })
                 install = root / 'install.json'
                 if explicit_contract:
@@ -137,8 +144,11 @@ class OllamaServiceTests(unittest.TestCase):
                 self.assertEqual(context['requirements'], ['Add answer = 42 in src/generated.py'])
                 if explicit_contract:
                     self.assertEqual(context['project_contracts']['commit'], initial_sha)
-                    doc, = context['project_contracts']['documents']
-                    self.assertEqual((doc['path'], doc['content']), ('README.md', 'baseline'))
+                    self.assertEqual([(doc['path'], doc['content'])
+                                      for doc in context['project_contracts']['documents']],
+                                     [('README.md', 'baseline'),
+                                      ('feature-rules.md', 'specialized')])
+                    self.assertEqual(context['approved_patch_paths'], ['src/'])
                     self.assertNotIn('README.md', [x['path'] for x in context['source_files']])
                 else:
                     self.assertNotIn('project_contracts', context)
