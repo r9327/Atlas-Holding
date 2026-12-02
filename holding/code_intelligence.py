@@ -136,6 +136,7 @@ def prepare_semgrep_scan(
 def consume_semgrep_report(
     raw: bytes, *, observed_exit_code: int,
     expected_rules_sha256: str, observed_rules_sha256: str,
+    target_path: str | None = None,
 ) -> SemgrepAdvisory:
     """Parse bounded Semgrep JSON as advice, never as CI or certification."""
     if (not isinstance(raw, bytes) or not 1 <= len(raw) <= MAX_REPORT_BYTES
@@ -153,6 +154,8 @@ def consume_semgrep_report(
     if not isinstance(payload, dict) or not {"results", "errors"} <= set(payload):
         raise CodeIntelligenceError("Unexpected Semgrep report shape")
     native = "paths" in payload
+    if target_path is not None and (not native or not _local_path(target_path)):
+        raise CodeIntelligenceError("Native scan coverage required for authorized target")
     allowed = {"results", "errors", "paths", "version", "time", "explanations",
                "rules_by_engine", "engine_requested", "interfile_languages_used",
                "skipped_rules", "subprojects", "mcp_scan_results", "profiling_results"}
@@ -172,6 +175,9 @@ def consume_semgrep_report(
             raise CodeIntelligenceError("Invalid native Semgrep scan coverage")
         normalized = [_reported_path(path) for path in paths["scanned"]]
         scanned = set(normalized)
+        if target_path is not None and any(
+                path != target_path and not path.startswith(target_path + "/") for path in scanned):
+            raise CodeIntelligenceError("Scan report escaped authorized target")
         if len(scanned) != len(normalized):
             raise CodeIntelligenceError("Duplicate scanned path")
         coverage = ("REPORTED_FILES_ONLY" if scanned and not paths.get("skipped")
@@ -284,18 +290,9 @@ def run_semgrep_scan(*, executable_pin, rules_pin, root: Path, target_path: str,
                              stdout_limit=MAX_REPORT_BYTES, stderr_limit=8192)
         if not verify():
             raise CodeIntelligenceError("Scan isolation or pins changed")
-        advisory = consume_semgrep_report(
+        return consume_semgrep_report(
             result.stdout, observed_exit_code=result.returncode,
             expected_rules_sha256=rules_pin.expected_sha256,
-            observed_rules_sha256=rules_pin.expected_sha256)
-        if advisory.scanned_files is None:
-            raise CodeIntelligenceError("Native scan coverage missing")
-        # A report is advisory only, and must not reference another scope.
-        payload = json.loads(result.stdout)
-        for path in payload["paths"]["scanned"]:
-            path = _reported_path(path)
-            if path != target_path and not path.startswith(target_path + "/"):
-                raise CodeIntelligenceError("Scan report escaped authorized target")
-        return advisory
+            observed_rules_sha256=rules_pin.expected_sha256, target_path=target_path)
     except (OSError, BoundedProcessError) as exc:
         raise CodeIntelligenceError("Bounded local scan failed") from exc
