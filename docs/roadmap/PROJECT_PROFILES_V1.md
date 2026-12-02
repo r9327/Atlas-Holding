@@ -36,9 +36,19 @@ liens durs sur les fichiers SQLite et de journalisation sont refusés à
 l'ouverture. Les profils déjà liés ne peuvent pas changer sans migration
 explicite. Ces protections de chemin supposent un opérateur local et des
 ACL adéquates ; elles ne sont pas un sandbox contre un processus du même
-compte. Aucun moteur ni SQLite n'est démarré par la commande scope. Le
-raccordement au stockage et la migration des anciennes missions restent à
-faire ; les installations existantes ne sont pas déplacées.
+compte. Aucun moteur ni SQLite n'est démarré par la commande scope.
+
+`ControlPlane.for_project(registry, name, expected_digest=...)` ouvre le
+`StateStore` existant dans ce chemin, avec un digest enregistré dans SQLite
+atomiquement avec le schéma initial. Une base existante non liée ou copiée
+d'un autre projet est refusée ; le chemin historique sans scope ne peut pas
+ouvrir une base liée. Les imports, amendements, directions et grants Git
+sont bornés au dépôt exact du profil. Deux projets Git de même dépôt ont
+des bases et IDs de mission indépendants ; un profil local n'obtient pas
+de droits Git. Le moteur, les autres consommateurs de SQLite et les
+services hors Git ne sont pas encore raccordés à ce point d'entrée.
+La migration des anciennes missions reste explicite et à implémenter ;
+aucune installation ni preuve existante n'est déplacée automatiquement.
 
 ## Tests
 - Profil valide Atlas ; profil simple Python fictif indépendant avec tests/build ; profil malformé refusé.

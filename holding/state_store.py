@@ -14,7 +14,7 @@ import json
 import re
 import sqlite3
 import time
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, TYPE_CHECKING
 
 from .autonomy import Decision, KNOWN_OPERATIONS, Mission, StandingGrant, choose_next
 from .schema import CORE_SCHEMA, apply_schema
@@ -22,6 +22,11 @@ from .standing_grant import (
     StandingGrantError, authorize_operation, serialize_github_authorization,
     validate_standing_grant_record,
 )
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectScope
+
+_PROJECT_SCOPE_KEY = "project_scope_digest"
 
 SHA_RE = re.compile(r"^[a-fA-F0-9]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -47,8 +52,25 @@ class StateStore:
     store objects are safe to compete for a task; only one can acquire it.
     """
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, _project_scope: ProjectScope | None = None):
         self.path = Path(path)
+        self._project_scope = _project_scope
+        if _project_scope is not None:
+            from .project_registry import ProjectScope, _check_scope_files
+            if (not isinstance(_project_scope, ProjectScope)
+                    or self.path != _project_scope.database
+                    or _project_scope.digest != _project_scope.profile.digest):
+                raise StoreError("Invalid project storage scope")
+            _check_scope_files(_project_scope)
+        else:
+            # Legacy callers may not initialize an unbound database inside a
+            # reserved project space. The SQLite marker also protects copies.
+            marker = self.path.parent / "identity"
+            if (self.path.name == "state.sqlite"
+                    and self.path.parent.parent.name == "project-data"
+                    and self.path.parent.name.startswith("p-")
+                    and (marker.exists() or marker.is_symlink())):
+                raise StoreError("Scoped database requires an explicit project identity")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(self.path), isolation_level=None, timeout=8)
         try:
@@ -56,17 +78,55 @@ class StateStore:
             self.db.execute("PRAGMA busy_timeout=8000")
             if self.db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise StoreError("SQLite database is invalid or corrupt")
+            # Check ownership before setting WAL or creating any tables.
+            self._verify_project_scope()
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA synchronous=FULL")
-            apply_schema(self.db, CORE_SCHEMA)
-            self.db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('paused', '0')")
+            if self._project_scope is None:
+                apply_schema(self.db, CORE_SCHEMA)
+                self.db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('paused', '0')")
+            else:
+                # The identity and first schema are one durable operation.
+                # A concurrent open must observe the same identity.
+                with self._transaction():
+                    self._verify_project_scope()
+                    apply_schema(self.db, CORE_SCHEMA)
+                    self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
+                                    (_PROJECT_SCOPE_KEY, self._project_scope.digest))
+                    self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('paused','0')")
         except StoreError:
             self.db.close()
             raise
         except sqlite3.DatabaseError as exc:
             self.db.close()
             raise StoreError("SQLite database is invalid or corrupt") from exc
+
+    def _verify_project_scope(self) -> None:
+        settings = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone()
+        row = (self.db.execute("SELECT value FROM settings WHERE key=?", (_PROJECT_SCOPE_KEY,)).fetchone()
+               if settings else None)
+        if self._project_scope is None:
+            if row is not None:
+                raise StoreError("Scoped database requires an explicit project identity")
+            return
+        if row is not None:
+            if row["value"] != self._project_scope.digest:
+                raise StoreError("Database belongs to another project or profile revision")
+        elif self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").fetchone():
+            raise StoreError("Existing database has no project identity; explicit migration required")
+
+    def require_project_repository(self, repo: str) -> None:
+        """Enforce the existing Git mission boundary for scoped stores only."""
+        if self._project_scope is None:
+            return
+        expected = self._project_scope.profile.repository
+        if expected is None:
+            raise StoreError("Local project requires a non-Git service contract")
+        if repo != expected:
+            raise StoreError("Repository differs from project storage scope")
 
     def close(self) -> None:
         self.db.close()
@@ -107,11 +167,16 @@ class StateStore:
         )
 
     def missions(self) -> tuple[Mission, ...]:
-        return tuple(self._mission(r) for r in self.db.execute("SELECT * FROM missions ORDER BY id"))
+        missions = tuple(self._mission(r) for r in self.db.execute("SELECT * FROM missions ORDER BY id"))
+        if self._project_scope is not None:
+            for mission in missions:
+                self.require_project_repository(mission.repo)
+        return missions
 
     def _grants(self) -> tuple[StandingGrant, ...]:
         grouped: dict[tuple[str, int, bool], set[str]] = {}
         for row in self.db.execute("SELECT * FROM grants"):
+            self.require_project_repository(row["repo"])
             key = (row["repo"], row["expires_epoch"], bool(row["enabled"]))
             grouped.setdefault(key, set()).add(row["operation"])
         return tuple(StandingGrant(k[0], frozenset(ops), k[1], k[2]) for k, ops in grouped.items())
@@ -120,6 +185,8 @@ class StateStore:
         incoming = tuple(missions)
         if not incoming:
             return
+        for mission in incoming:
+            self.require_project_repository(mission.repo)
         with self._transaction():
             old = self.missions()
             seen = {m.id for m in old}
@@ -172,6 +239,7 @@ class StateStore:
     def grant_for_onboarding(self, grant: StandingGrant) -> None:
         """Add operations from trusted setup; never expose this as an LLM tool."""
         self._validate_onboarding_grant(grant)
+        self.require_project_repository(grant.repository)
         with self._transaction():
             self._write_grant_rows(grant)
             self._event(None, "GRANT_CHANGED", f"{grant.repository}: {','.join(sorted(grant.operations))}")
@@ -183,6 +251,7 @@ class StateStore:
         are removed in the same transaction before the new scope becomes visible.
         """
         self._validate_onboarding_grant(grant)
+        self.require_project_repository(grant.repository)
         with self._transaction():
             self.db.execute("DELETE FROM grants WHERE repo=?", (grant.repository,))
             self._write_grant_rows(grant)
@@ -193,6 +262,7 @@ class StateStore:
         if (not isinstance(repo, str) or not REPO_RE.fullmatch(repo)
                 or any(part in {".", ".."} for part in repo.split("/"))):
             raise StoreError("Invalid exact repository")
+        self.require_project_repository(repo)
         with self._transaction():
             self.db.execute("UPDATE grants SET enabled=0 WHERE repo=?", (repo,))
             if self.db.execute(
@@ -209,6 +279,7 @@ class StateStore:
         repository: str, now_epoch: int, lease_owner: str,
     ) -> None:
         """Persist authenticated consent metadata; never stores a GitHub token."""
+        self.require_project_repository(repository)
         try:
             record = validate_standing_grant_record(
                 raw_grant, expected_record_sha256=expected_record_sha256,
@@ -246,6 +317,7 @@ class StateStore:
         expected_policy_sha: str, now_epoch: int,
     ) -> tuple[bytes, str]:
         """Revalidate persisted consent and bind a fresh exact-SHA receipt."""
+        self.require_project_repository(repository)
         try:
             row = self.db.execute(
                 "SELECT * FROM github_authorization_grants WHERE repo=?",

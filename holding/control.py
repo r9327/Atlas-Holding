@@ -8,7 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import time
+from typing import TYPE_CHECKING
 from .state_store import StateStore
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectRegistry, ProjectScope
 
 
 @dataclass(frozen=True)
@@ -24,8 +28,18 @@ class ControlSnapshot:
 
 
 class ControlPlane:
-    def __init__(self, path: str | Path):
-        self.store = StateStore(path)
+    def __init__(self, path: str | Path, *, _project_scope: ProjectScope | None = None):
+        self.store = (StateStore(path) if _project_scope is None else
+                      StateStore(path, _project_scope=_project_scope))
+
+    @classmethod
+    def for_project(cls, registry: ProjectRegistry, name: str, *, expected_digest: str) -> ControlPlane:
+        """Trusted local operator entry; explicit identity, never UI selection."""
+        from .project_registry import ProjectRegistry
+        if not isinstance(registry, ProjectRegistry):
+            raise ValueError("trusted project registry required")
+        scope = registry.open_scope(name, expected_digest=expected_digest)
+        return cls(scope.database, _project_scope=scope)
 
     def close(self) -> None:
         self.store.close()

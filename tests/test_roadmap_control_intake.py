@@ -5,12 +5,15 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
+from holding.autonomy import Mission, StandingGrant
 from holding.control import ControlPlane
 from holding.daemon_cli import main
 from holding.state_store import StateStore, StoreError
+from holding.project_registry import ProjectRegistry
 
 REPO = "r9327/Dof-Atlas"
 
@@ -129,6 +132,113 @@ class RoadmapControlIntakeTests(unittest.TestCase):
                 control.import_roadmap(payload([mission("b", ["nonexistent"])]),
                                        source="ui:invalid")
             self.assertEqual(control.snapshot().mission_counts, {"READY": 1})
+
+
+def git_profile(name, branch, repository="example/shared"):
+    return {"schema": "project-profile/v1", "name": name,
+            "repository": repository, "branch": branch, "checkout_dir": name + "-work",
+            "commands": {"test": ["python", "-m", "unittest"]}, "adapters": []}
+
+
+def roadmap(repository="example/shared", goal="goal"):
+    return json.dumps({"repo": repository, "project_goal": goal, "missions": [
+        {"id": "same-id", "operation": "code", "acceptance": [goal]}]})
+
+
+class ScopedStateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.registry = ProjectRegistry(self.root / "registry")
+        self.a = self.registry.register(json.dumps(git_profile("project-one", "feat/one")))
+        self.b = self.registry.register(json.dumps(git_profile("project-two", "feat/two")))
+        self.local = self.registry.register(json.dumps({
+            "schema": "project-profile/v2", "kind": "local",
+            "name": "local-lab", "workspace_dir": "lab-data"}))
+
+    def control(self, entry):
+        return ControlPlane.for_project(self.registry, entry.profile.name,
+                                        expected_digest=entry.digest)
+
+    def test_same_repository_has_independent_missions_grants_and_controls(self):
+        with self.control(self.a) as first, self.control(self.b) as second:
+            first.import_roadmap(roadmap(goal="first"), source="operator")
+            second.import_roadmap(roadmap(goal="second"), source="operator")
+            first.store.grant_for_onboarding(StandingGrant("example/shared", frozenset({"code"}), 100))
+            first.pause()
+            self.assertEqual([m.id for m in first.store.missions()], ["same-id"])
+            self.assertEqual([m.id for m in second.store.missions()], ["same-id"])
+            self.assertTrue(first.snapshot().paused)
+            self.assertFalse(second.snapshot().paused)
+            self.assertEqual(len(first.store._grants()), 1)
+            self.assertEqual(second.store._grants(), ())
+            for control, goal in ((first, "first"), (second, "second")):
+                record = control.store.db.execute("SELECT spec_json FROM mission_specs").fetchone()
+                self.assertEqual(json.loads(record[0])["project_goal"], goal)
+        with self.control(self.b) as second:
+            self.assertEqual(len(second.store.missions()), 1)
+            self.assertFalse(second.snapshot().paused)
+        self.assertIsNone(self.registry.selected())
+
+    def test_foreign_repository_is_denied_on_all_roadmap_entrypoints(self):
+        with self.control(self.a) as control:
+            control.import_roadmap(roadmap(), source="operator")
+            before = control.snapshot()
+            foreign = roadmap(repository="example/foreign")
+            actions = (
+                lambda: control.import_roadmap(foreign, source="operator"),
+                lambda: control.preview_roadmap_change(foreign),
+                lambda: control.preview_roadmap_direction(foreign),
+                lambda: control.amend_roadmap(foreign, source="operator"),
+                lambda: control.append_roadmap_direction(foreign, source="operator"),
+                lambda: control.store.add_missions([Mission("foreign", "example/foreign")]),
+                lambda: control.store.grant_for_onboarding(
+                    StandingGrant("example/foreign", frozenset({"code"}), 100)),
+                lambda: control.store.replace_grant_for_onboarding(
+                    StandingGrant("example/foreign", frozenset({"code"}), 100)),
+            )
+            for action in actions:
+                with self.assertRaisesRegex(StoreError, "differs from project"):
+                    action()
+            self.assertEqual(control.snapshot(), before)
+            self.assertEqual(control.store._grants(), ())
+
+    def test_local_scope_has_no_git_missions_or_grants(self):
+        with self.control(self.local) as control:
+            with self.assertRaisesRegex(StoreError, "non-Git service"):
+                control.import_roadmap(roadmap(), source="operator")
+            with self.assertRaisesRegex(StoreError, "non-Git service"):
+                control.store.add_missions([Mission("bad", "example/shared")])
+            with self.assertRaisesRegex(StoreError, "non-Git service"):
+                control.store.grant_for_onboarding(
+                    StandingGrant("example/shared", frozenset({"code"}), 100))
+            self.assertEqual(control.store.missions(), ())
+            self.assertEqual(control.store._grants(), ())
+
+    def test_database_copy_and_legacy_path_refused_without_adoption(self):
+        with self.control(self.a) as control:
+            control.import_roadmap(roadmap(), source="operator")
+            first = control.store.path
+        second = self.registry.open_scope(self.b.profile.name, expected_digest=self.b.digest)
+        shutil.copyfile(first, second.database)
+        with self.assertRaisesRegex(StoreError, "another project"):
+            self.control(self.b)
+        copied = self.root / "copied.sqlite"
+        shutil.copyfile(first, copied)
+        with self.assertRaisesRegex(StoreError, "explicit project identity"):
+            StateStore(copied)
+        local = self.registry.open_scope(self.local.profile.name, expected_digest=self.local.digest)
+        legacy = self.root / "legacy.sqlite"
+        with StateStore(legacy) as store:
+            store.add_missions([Mission("old", "example/shared")])
+        shutil.copyfile(legacy, local.database)
+        with self.assertRaisesRegex(StoreError, "explicit migration"):
+            self.control(self.local)
+        with StateStore(legacy) as store:
+            self.assertEqual([m.id for m in store.missions()], ["old"])
+        with self.control(self.a) as control:
+            self.assertEqual([m.id for m in control.store.missions()], ["same-id"])
 
 
 if __name__ == "__main__":

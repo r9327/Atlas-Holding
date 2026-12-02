@@ -100,7 +100,13 @@ def _check_scope_files(scope: ProjectScope) -> None:
         _safe_existing(scope.database.with_name(scope.database.name + suffix))
 
 
+def _check_registry_root(folder: Path) -> None:
+    if folder.resolve(strict=True) != folder or not _safe_existing(folder, directory=True):
+        raise ProjectRegistryError("registry root changed")
+
+
 def _read(folder: Path) -> dict:
+    _check_registry_root(folder)
     location = folder / "project-registry.json"
     if not _safe_existing(location):
         return {"schema": _SCHEMA, "selected": None, "profiles": {}}
@@ -170,6 +176,7 @@ def _registry_lock(folder: Path):
     Win32 byte locks and POSIX flock both protect read-modify-write. The
     lockfile is held only for short local config operations, never model work.
     """
+    _check_registry_root(folder)
     lockfile = folder / ".project-registry.lock"
     _safe_existing(lockfile)
     with lockfile.open("a+b") as handle:
@@ -250,8 +257,6 @@ class ProjectRegistry:
         process with the same filesystem privileges.
         """
         entry = self.resolve(name, expected_digest=expected_digest)
-        if self.directory.resolve(strict=True) != self.directory:
-            raise ProjectRegistryError("registry root changed")
         root = _scope_root(self.directory, entry.profile.name)
         _scope_directory(root.parent)
         _scope_directory(root)

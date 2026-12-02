@@ -130,6 +130,7 @@ class RoadmapImporter:
         except UnicodeError as exc:
             raise StoreError('Roadmap contains invalid Unicode') from exc
         doc = _document(raw)
+        self.store.require_project_repository(doc["repo"])
         jobs, specs = _parse_missions(doc)
         canonical = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
         digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()

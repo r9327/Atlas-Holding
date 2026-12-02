@@ -150,6 +150,7 @@ class SafeRoadmapReplanner:
     def preview(self, raw: str) -> ReplanResult:
         self._require_existing_roadmap()
         doc, jobs, specs, digest = self._parse(raw)
+        self.store.require_project_repository(doc["repo"])
         return self._classify(doc, jobs, specs, digest)
 
     def history(self, mission_id: str, *, limit: int = 20,
@@ -195,6 +196,7 @@ class SafeRoadmapReplanner:
         """Merge explicit incremental requirements with all stored prior work."""
         self._require_existing_roadmap()
         doc, _jobs, specifications, delta_digest = self._parse(raw, incremental=True)
+        self.store.require_project_repository(doc["repo"])
         merged: dict[str, dict] = {}
         stored_goals: set[str] = set()
         for row in self.store.db.execute(
@@ -251,6 +253,7 @@ class SafeRoadmapReplanner:
         if not isinstance(source, str) or not source.strip() or len(source) > 500:
             raise StoreError("Auditable roadmap revision provenance is required")
         doc, jobs, specs, digest = self._parse(raw)
+        self.store.require_project_repository(doc["repo"])
         with self.store._transaction():
             plan = self._classify(doc, jobs, specs, digest)
             if plan.blocked:
