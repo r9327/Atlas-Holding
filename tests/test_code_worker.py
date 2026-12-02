@@ -497,7 +497,9 @@ class ScopedCodeRuntimeTests(unittest.TestCase):
             self.assertEqual(store.mission("same-id").state, "QA_PENDING")
             from holding.github_full_evidence import FullEvidence
             from holding.github_proof_issuer import GitHubProofIssuer
-            from holding.qa_inbox import QaInbox
+            from holding.qa_entry import run as qa_run
+            from contextlib import redirect_stdout, redirect_stderr
+            from io import StringIO
             from types import SimpleNamespace
             from unittest.mock import patch
             profile = settings.project_scope.profile
@@ -507,7 +509,21 @@ class ScopedCodeRuntimeTests(unittest.TestCase):
                        return_value=FullEvidence(profile.repository, 1, candidate, 2, 3,
                                                 head_branch=profile.mission_branch("same-id"))):
                 issued = signer.issue(mission_id="same-id", pr_number=1, expected_sha=candidate)
-            self.assertEqual(QaInbox(store, verifier).poll().passed, 1)
+            key_path = self.root / "qa.key"
+            key_path.write_bytes(key)
+            key_path.chmod(0o600)
+            args = ["--registry-root", str(self.registry.directory),
+                    "--project", profile.name, "--expected-profile-digest", profile.digest,
+                    "--evidence-dir", str(evidence), "--key-file", str(key_path), "--once"]
+            bad_args = list(args)
+            bad_args[bad_args.index("--expected-profile-digest") + 1] = "0" * 64
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                qa_run(bad_args)
+            self.assertEqual(store.mission("same-id").state, "QA_PENDING")
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(qa_run(args), 0)
+            self.assertEqual(json.loads(output.getvalue())["passed"], 1)
             self.assertEqual(store.mission("same-id").state, "DONE")
             self.assertEqual(store.mission("same-id").evidence_sha, candidate)
             other = self.settings[1].project_scope.profile

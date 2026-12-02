@@ -289,6 +289,14 @@ class ProjectRegistry:
         return ProfileEntry(ProjectProfile.parse(row["data"]), row["digest"],
                             data["selected"] == name)
 
+    def existing_scope(self, name: str, *, expected_digest: str) -> ProjectScope:
+        """Resolve an already provisioned identity without allocating folders."""
+        entry = self.resolve(name, expected_digest=expected_digest)
+        scope = ProjectScope(entry.profile, entry.digest,
+                             _scope_root(self.directory, entry.profile.name))
+        scope.verify()
+        return scope
+
     @_exclusive_registry_write
     def open_scope(self, name: str, *, expected_digest: str) -> ProjectScope:
         """Reserve/reopen one data space without changing the selected profile.

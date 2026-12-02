@@ -61,8 +61,16 @@ Pour les nouveaux runtimes scoped, la branche du profil est un namespace :
 restent inchangées ; aucune migration de worktree implicite. Git local,
 journal, lease, checkpoint QA_PENDING et récupération réutilisent leurs
 owners. Le dashboard IPC peut ouvrir le scope explicite. Les mutations
-GitHub distantes, MCP, setup et QA externes nécessitent encore un
-raccordement et une qualification scoped ; pas d'activation implicite.
+GitHub distantes, MCP et setup nécessitent encore un raccordement et une
+qualification scoped ; pas d'activation implicite. Les reçus QA v2 signent
+l'identité du profil, le dépôt, la branche vérifiée, la mission et le SHA ;
+les reçus v1 restent réservés au moteur historique. Le signataire indépendant
+réutilise le contrôle FULL existant (contrat Atlas, pas de certification
+générique inventée) et refuse une PR de branche différente. Les deux CLI QA
+acceptent `--registry-root PATH --project NAME --expected-profile-digest SHA256`
+à la place des chemins historiques ; aucun espace absent n'est créé et la QA
+Doctor nécessite l'adaptateur déclaré. Les ACL natives du signataire, le
+vrai FULL GitHub et la qualification de tests non-Atlas restent à démontrer.
 Les services hors Git autonomes restent à raccorder au cycle de mission.
 Premier service hors Git invoqué explicitement par l'opérateur :
 `project_registry_cli --root PATH import-documents NAME --expected-digest SHA256`.
