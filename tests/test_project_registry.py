@@ -247,6 +247,32 @@ class ProjectRegistryTests(unittest.TestCase):
             self.registry.open_scope(a.profile.name, expected_digest=a.digest)
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_registry_rejects_symlink_ancestor_before_creating_data(self):
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        alias = self.root.parent / "alias"
+        try:
+            alias.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks unavailable")
+        with self.assertRaisesRegex(ProjectRegistryError, "symlink"):
+            ProjectRegistry(alias / "not-created")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_registry_root_replaced_by_symlink_cannot_mutate_outside(self):
+        entry = self.register(ATLAS)
+        moved = self.root.with_name("original-registry")
+        self.root.rename(moved)
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        try:
+            self.root.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks unavailable")
+        with self.assertRaisesRegex(ProjectRegistryError, "symlink"):
+            self.registry.select(entry.profile.name, expected_digest=entry.digest)
+        self.assertEqual(list(outside.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

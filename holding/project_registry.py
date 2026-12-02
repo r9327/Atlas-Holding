@@ -71,15 +71,26 @@ def _safe_existing(path: Path, *, directory: bool = False) -> bool:
     return True
 
 
+def _check_directory_chain(folder: Path, *, allow_missing: bool = False) -> None:
+    if ".." in folder.parts:
+        raise ProjectRegistryError("registry root has an unsafe ancestor")
+    # Inspect the actual entries rather than compare lexical and resolved
+    # paths: Windows can expand an ordinary 8.3 path without a reparse point.
+    for directory in reversed((folder, *folder.parents)):
+        if not _safe_existing(directory, directory=True) and not allow_missing:
+            raise ProjectRegistryError("registry directory disappeared")
+
+
 def _root(folder: Path) -> Path:
     if not isinstance(folder, Path):
         raise ProjectRegistryError("registry root is unsafe")
     folder = folder.absolute()
-    if folder.resolve(strict=False) != folder:
-        raise ProjectRegistryError("registry root has a symlink or unsafe ancestor")
+    _check_directory_chain(folder, allow_missing=True)
     folder.mkdir(parents=True, exist_ok=True)
-    _safe_existing(folder, directory=True)
-    return folder
+    _check_directory_chain(folder)
+    canonical = folder.resolve(strict=True)
+    _check_directory_chain(canonical)
+    return canonical
 
 
 def _scope_directory(folder: Path) -> None:
@@ -101,8 +112,7 @@ def _check_scope_files(scope: ProjectScope) -> None:
 
 
 def _check_registry_root(folder: Path) -> None:
-    if folder.resolve(strict=True) != folder or not _safe_existing(folder, directory=True):
-        raise ProjectRegistryError("registry root changed")
+    _check_directory_chain(folder.absolute())
 
 
 def _read(folder: Path) -> dict:
