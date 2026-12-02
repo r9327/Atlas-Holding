@@ -91,5 +91,117 @@ class ProjectProfileTests(unittest.TestCase):
             load_profile(json.dumps(oversized, ensure_ascii=False))
 
 
+class GenericCertificationTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+        self.raw = {**BASE, "schema": "project-profile/v3", "adapters": [],
+                    "certification": {
+                        "workflow": ".github/workflows/full.yml",
+                        "job": "Full validation",
+                        "required_steps": ["Checkout exact SHA", "Run trusted gate"],
+                        "required_checks": ["Policy validation"],
+                        "protected_blobs": {".github/workflows/full.yml": "1" * 40,
+                                            "tools/gate.py": "2" * 40},
+                    }}
+        self.profile = ProjectProfile.parse(self.raw)
+        self.sha = "a" * 40
+        self.branch = self.profile.mission_branch("task")
+        self.now = datetime.now(timezone.utc)
+        self.stamp = self.now.isoformat()
+        repo = self.profile.repository
+        self.pull = {"number": 7, "state": "open", "draft": False, "merged": False,
+                     "head": {"sha": self.sha, "ref": self.branch, "repo": {"full_name": repo}},
+                     "base": {"ref": "main", "repo": {"full_name": repo}}}
+        self.run = {"id": 8, "head_sha": self.sha, "head_branch": self.branch,
+                    "event": "pull_request", "status": "completed", "conclusion": "success",
+                    "repository": {"full_name": repo}, "path": self.profile.certification.workflow,
+                    "created_at": self.stamp, "updated_at": self.stamp}
+        self.jobs = [{"id": 9, "run_id": 8, "head_sha": self.sha, "name": "Full validation",
+                      "status": "completed", "conclusion": "success",
+                      "steps": [{"name": name, "status": "completed", "conclusion": "success"}
+                                for name in self.profile.certification.required_steps]}]
+        self.checks = [{"name": "Policy validation", "head_sha": self.sha, "status": "completed",
+                        "conclusion": "success", "app": {"slug": "github-actions"},
+                        "completed_at": self.stamp}]
+        self.pins = dict(self.profile.certification.protected_blobs)
+
+    def test_roundtrip_and_atlas_cannot_downgrade(self):
+        self.assertEqual(self.profile, ProjectProfile.parse(self.profile.canonical_dict()))
+        self.assertNotEqual(self.profile.digest, ProjectProfile.parse(BASE).digest)
+        for changes in ({"repository": "r9327/Dof-Atlas"}, {"adapters": ["doctor"]},
+                        {"commands": {"build": ["python"]}}):
+            with self.assertRaises(InvalidProjectProfile):
+                ProjectProfile.parse({**self.raw, **changes})
+        for changes in ({"required_steps": []}, {"required_checks": ["Full validation"]},
+                        {"protected_blobs": {"tools/gate.py": "2" * 40}},
+                        {"workflow": "../full.yml"}):
+            with self.assertRaises(InvalidProjectProfile):
+                ProjectProfile.parse({**self.raw, "certification": {
+                    **self.raw["certification"], **changes}})
+
+    def client(self, *, extra_runs=(), moved=False, altered=False):
+        case = self
+        class Client:
+            repo = case.profile.repository
+            reads = 0
+
+            def get(self, route):
+                if route == "pulls/7":
+                    self.reads += 1
+                    pull = copy.deepcopy(case.pull)
+                    if moved and self.reads > 1:
+                        pull["head"]["sha"] = "b" * 40
+                    return pull
+                if route.startswith("contents/"):
+                    path, ref = route[len("contents/"):].split("?ref=")
+                    return {"sha": "3" * 40 if altered and ref == "main" else case.pins[path]}
+                if route.startswith("actions/workflows/full.yml/runs?"):
+                    rows = [case.run, *extra_runs]
+                    return {"total_count": len(rows), "workflow_runs": rows}
+                if route.startswith("commits/"):
+                    return {"total_count": len(case.checks), "check_runs": case.checks}
+                if route.startswith("actions/runs/8/jobs?"):
+                    return {"total_count": len(case.jobs), "jobs": case.jobs}
+                raise AssertionError(route)
+        return Client()
+
+    def test_generic_observation_to_signed_receipt(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from holding.github_proof_issuer import GitHubProofIssuer
+        from holding.proofs import ProofVerifier, ProofError
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            key = b"k" * 32
+            issued = GitHubProofIssuer(self.client(), key, root, isolation_check=lambda: True,
+                                      project=self.profile).issue(
+                mission_id="task", pr_number=7, expected_sha=self.sha)
+            payload = json.loads((root / issued.receipt).read_text())["payload"]
+            self.assertEqual(payload["certification_digest"], self.profile.certification.digest)
+            verifier = ProofVerifier(root, key)
+            self.assertEqual(verifier.verify(issued.receipt, mission_id="task",
+                                            sha=self.sha, project=self.profile).verdict, "PASS")
+            with self.assertRaises(ProofError):
+                verifier.verify(issued.receipt, mission_id="task", sha=self.sha,
+                                project=ProjectProfile.parse({**BASE, "adapters": []}))
+
+    def test_observation_rejects_stale_or_incomplete_evidence(self):
+        from holding.github_full_evidence import GitHubEvidenceError, observe_full_pr
+        def observe(client):
+            return observe_full_pr(client, 7, now=self.now, contract=self.profile.certification)
+        self.assertEqual(observe(self.client()).contract_digest, self.profile.certification.digest)
+        for client in (self.client(moved=True), self.client(altered=True),
+                       self.client(extra_runs=({**self.run, "id": 10, "conclusion": "failure"},))):
+            with self.assertRaises(GitHubEvidenceError):
+                observe(client)
+        self.jobs[0]["steps"][1]["conclusion"] = "skipped"
+        with self.assertRaises(GitHubEvidenceError):
+            observe(self.client())
+        self.jobs[0]["steps"][1]["conclusion"] = "success"
+        self.checks.append(dict(self.checks[0]))
+        with self.assertRaises(GitHubEvidenceError):
+            observe(self.client())
+
+
 if __name__ == "__main__":
     unittest.main()

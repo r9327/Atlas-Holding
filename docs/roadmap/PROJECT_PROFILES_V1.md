@@ -143,6 +143,20 @@ une preuve d'exclusivité GPU/Ollama, de déchargement mémoire, de débit
 ou de parallélisme natif ; l'hôte doit encore qualifier les ressources,
 le pacing, la reprise et les services distants.
 
+## HUB-07 — certification Git générique épinglée
+
+Le profil Git v3 ajoute un contrat opérateur `certification` : workflow
+GitHub Actions, job FULL, étapes obligatoires, checks distincts et blobs
+Git SHA-1 épinglés du workflow et des sources de contrôle. Le contrat
+fait partie du digest du profil et du reçu signé. Le vérificateur
+existant contrôle la branche mission, le HEAD exact, les blobs sur main
+et candidat, le dernier run, les étapes et checks non-skipped. Aucun
+changement des contrats Atlas Doctor ni des digests v1/v2. Pas de
+nouvelle autorité de merge, ni de déclaration de CI depuis un LLM.
+Les tests utilisent une API simulée ; la qualification d'un vrai dépôt
+tiers, le contrôle du périmètre transitif des scripts épinglés et de la
+provenance des checks, les ACL et l'intégration opérateur restent requis.
+
 ## Tests
 - Profil valide Atlas ; profil simple Python fictif indépendant avec tests/build ; profil malformé refusé.
 - Deux projets concurrents : isolation de la mémoire, du cache, du travail Git et des décisions.

@@ -134,9 +134,15 @@ class FullEvidence:
 
 
 def _check_contract(repo: str, contract: GitCertificationContract | None) -> None:
-    if contract is not None and (not isinstance(contract, GitCertificationContract)
-            or repo.casefold() == "r9327/dof-atlas"
-            or GitCertificationContract.parse(contract.canonical_dict()) != contract):
+    if contract is None:
+        return
+    try:
+        valid = (isinstance(contract, GitCertificationContract)
+                 and repo.casefold() != "r9327/dof-atlas"
+                 and GitCertificationContract.parse(contract.canonical_dict()) == contract)
+    except (ValueError, TypeError):
+        valid = False
+    if not valid:
         raise GitHubEvidenceError("Invalid or forbidden generic certification contract")
 
 
