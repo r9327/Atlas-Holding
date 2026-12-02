@@ -202,3 +202,17 @@ Le routeur de contribution et le moteur utilisent le même lecteur d'objets
 Git. En runtime, chaque collecte fait un `ls-tree`, une lecture groupée des
 tailles et une lecture groupée des contenus. Les blobs identiques ne sont lus
 qu'une fois, mais chacun de leurs chemins compte dans le budget transmis.
+
+
+### Télémétrie de qualification locale
+
+Le moteur configuré demande une mesure sans texte à l'adaptateur Ollama.
+L'événement `CODER_CONTEXT_MEASUREMENT` conserve le nombre de caractères
+des messages envoyés, le temps de l'appel local et les compteurs que
+[l'API Ollama](https://docs.ollama.com/api/chat) retourne réellement
+(tokens de prompt et durées serveur). Une valeur non fournie ou mal formée
+reste `null`, pas zéro. Un ancien adaptateur sans mesures continue à être
+compatible si son accusé de règles est correct. Ces données ne déterminent
+ni permissions, ni qualité, ni couverture, ni certification. La suite de
+tests l'exerce avec un serveur de test ; cela ne constitue pas un essai
+A/B fournisseur.

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -231,7 +232,8 @@ def _project_contract_context(payload: dict) -> tuple[dict | None, int, frozense
     return context, total, frozenset(paths)
 
 
-def _plan(config: dict, payload: dict, root: Path) -> dict:
+def _plan(config: dict, payload: dict, root: Path, *,
+          metrics: dict | None = None) -> dict:
     if not isinstance(payload, dict) or not {'mission_id', 'repository', 'acceptance'} <= set(payload):
         raise AdapterError('Incomplete mission payload')
     criteria = payload['acceptance']
@@ -440,7 +442,7 @@ def _plan(config: dict, payload: dict, root: Path) -> dict:
             'Never claim tests or certification passed.')
     message = {'role': 'user', 'content': json.dumps(
         mission_context, ensure_ascii=False)}
-    result = _http('POST', '/api/chat', payload={
+    chat = {
         'model': config['model'], 'stream': False, 'format': _SCHEMA,
         'options': {'temperature': 0, 'num_ctx': config['num_ctx']},
         'messages': [
@@ -474,7 +476,21 @@ def _plan(config: dict, payload: dict, root: Path) -> dict:
                 'establishes absence of duplicate functionality. '
                 'Never edit .github, '
                 '.git, credentials, tests or CI gates. Never claim a test passed.')},
-            message]}, timeout=config['timeout'])
+            message]}
+    started = time.monotonic_ns()
+    result = _http('POST', '/api/chat', payload=chat, timeout=config['timeout'])
+    elapsed = time.monotonic_ns() - started
+    if metrics is not None:
+        observations = {
+            'prompt_tokens': ('prompt_eval_count', 10_000_000),
+            'server_total_ns': ('total_duration', 86_400_000_000_000),
+            'server_prompt_ns': ('prompt_eval_duration', 86_400_000_000_000),
+        }
+        for field, (source, limit) in observations.items():
+            value = result.get(source)
+            metrics[field] = value if type(value) is int and 0 <= value <= limit else None
+        metrics['message_characters'] = sum(len(item['content']) for item in chat['messages'])
+        metrics['loopback_request_ns'] = elapsed
     content = result.get('message', {}).get('content') if isinstance(result.get('message'), dict) else None
     if not isinstance(content, str) or len(content) > 512 * 1024:
         raise AdapterError('Model did not return a bounded JSON patch')
@@ -499,8 +515,14 @@ def dispatch(config: dict, request: dict, root: Path) -> dict:
         return {'protocol': 1, 'action': 'health', 'status': 'ok',
                 'agent_ready': True, 'project_contracts_v1': True}
     payload = request['payload']
-    plan = _plan(config, payload, root)
+    measure = payload.get('measure_context', False)
+    if type(measure) is not bool:
+        raise AdapterError('Invalid context measurement request')
+    metrics = {} if measure else None
+    plan = _plan(config, payload, root, metrics=metrics)
     response = {'protocol': 1, 'action': 'plan_patch', 'status': 'ok', 'plan': plan}
+    if metrics is not None:
+        response['context_metrics'] = metrics
     if 'project_contracts' in payload:
         # The adapter validated and submitted this exact context. This is
         # transport acknowledgement, not evidence that the model followed it.

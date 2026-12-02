@@ -153,6 +153,21 @@ class LocalCodeWorker:
             raise CodePlanError('Patch exceeds total size limit')
         return result
 
+    @staticmethod
+    def _valid_context_metrics(metrics: object) -> bool:
+        limits = {
+            'prompt_tokens': 10_000_000,
+            'server_total_ns': 86_400_000_000_000,
+            'server_prompt_ns': 86_400_000_000_000,
+            'message_characters': 10_000_000,
+            'loopback_request_ns': 86_400_000_000_000,
+        }
+        optional = {'prompt_tokens', 'server_total_ns', 'server_prompt_ns'}
+        return (type(metrics) is dict and set(metrics) == set(limits)
+                and all((v is None and k in optional)
+                        or (type(v) is int and 0 <= v <= limits[k])
+                        for k, v in metrics.items()))
+
     def _mission_context(self, mission: Mission) -> tuple[tuple[str, ...], str | None]:
         """Recover exact persisted acceptance and global user project direction."""
         table = self.git.store.db.execute(
@@ -216,6 +231,7 @@ class LocalCodeWorker:
             raise CodePlanError('Worktree HEAD moved before existing-code discovery')
         if contract_context is not None:
             request['project_contracts'] = contract_context
+            request['measure_context'] = True
         if route is not None:
             request['approved_patch_paths'] = list(route.patch_paths)
         def read_git(*args: str) -> str:
@@ -312,8 +328,17 @@ class LocalCodeWorker:
             }
             if response.get('project_contracts_ack') != expected_ack:
                 raise CodePlanError('Agent did not acknowledge the exact required project contracts')
+        if request.get('measure_context') is True and 'context_metrics' in response:
+            response_fields.add('context_metrics')
         if set(response) != response_fields:
             raise CodePlanError('Agent response contains unsupported actions')
+        if 'context_metrics' in response:
+            metrics = response['context_metrics']
+            if self._valid_context_metrics(metrics):
+                with self.git.store._transaction():
+                    self.git.store._assert_daemon_fence(self.git.lease.owner)
+                    self.git.store._event(mission.id, 'CODER_CONTEXT_MEASUREMENT',
+                                          json.dumps(metrics, sort_keys=True))
         plan = response['plan']
         files = self._files(plan, worktree.path)
         if route is not None and any(not route.covers(path) for path, _ in files):

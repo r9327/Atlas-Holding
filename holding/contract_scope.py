@@ -13,6 +13,15 @@ from .git_worktree import GitSafetyError, validate_contract_paths
 
 _MISSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
 _PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z")
+_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\Z", re.I)
+
+
+def _portable_patch_path(path: str) -> bool:
+    return bool(_PATH.fullmatch(path)
+                and all(part not in (".", "..") and not part.startswith((".", "-"))
+                        and not part.endswith(".")
+                        and not _DEVICE.fullmatch(part.split(".", 1)[0])
+                        for part in path.split("/")))
 
 
 @dataclass(frozen=True)
@@ -24,8 +33,9 @@ class ContractRoute:
     def covers(self, path: str) -> bool:
         # Keep Git's exact pathname semantics. A case-only alias must not
         # silently broaden a route differently on Linux and Windows.
-        return any(path.startswith(rule) if rule.endswith("/") else path == rule
-                   for rule in self.patch_paths)
+        return _portable_patch_path(path) and any(
+            path.startswith(rule) if rule.endswith("/") else path == rule
+            for rule in self.patch_paths)
 
 
 def _paths_for_patch(value: object) -> tuple[str, ...]:
@@ -36,10 +46,7 @@ def _paths_for_patch(value: object) -> tuple[str, ...]:
         if not isinstance(path, str) or not 1 <= len(path) <= 160:
             raise GitSafetyError("Unsafe explicit patch path")
         stem = path.removesuffix("/")
-        if (not _PATH.fullmatch(stem)
-                or any(part in (".", "..") or part.startswith((".", "-"))
-                       for part in stem.split("/"))
-                or path.casefold() in seen):
+        if not _portable_patch_path(stem) or path.casefold() in seen:
             raise GitSafetyError("Unsafe or duplicate explicit patch path")
         seen.add(path.casefold())
     return tuple(value)

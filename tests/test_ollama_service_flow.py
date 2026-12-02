@@ -36,7 +36,8 @@ class Handler(BaseHTTPRequestHandler):
         type(self).received.append(req)
         plan = {'files': [{'path': 'src/generated.py', 'content': 'answer = 42\n'}],
                 'commit_message': 'feat: implement acceptance requirement'}
-        self.send_json({'message': {'content': json.dumps(plan)}})
+        self.send_json({'message': {'content': json.dumps(plan)}, 'prompt_eval_count': 456,
+                        'prompt_eval_duration': 150000, 'total_duration': 240000})
     def send_json(self, data):
         raw = json.dumps(data).encode()
         self.send_response(200)
@@ -137,6 +138,16 @@ class OllamaServiceTests(unittest.TestCase):
                     self.assertEqual(mission.evidence_sha, '')
                     self.assertEqual(mission.candidate_sha,
                                       git(root / 'worktrees' / 'job', 'rev-parse', 'HEAD'))
+                    observed = [e for e in service.engine.store.events()
+                                if e['event'] == 'CODER_CONTEXT_MEASUREMENT']
+                    if explicit_contract:
+                        row, = observed
+                        metrics = json.loads(row['detail'])
+                        self.assertEqual(metrics['prompt_tokens'], 456)
+                        self.assertEqual(metrics['server_prompt_ns'], 150000)
+                        self.assertNotIn('content', metrics)
+                    else:
+                        self.assertEqual(observed, [])
                 self.assertEqual(git(canonical, 'rev-parse', 'HEAD'), initial_sha)
                 self.assertEqual((root / 'worktrees' / 'job' / 'src' / 'generated.py').read_text(),
                                  'answer = 42\n')

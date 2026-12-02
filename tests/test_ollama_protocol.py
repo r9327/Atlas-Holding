@@ -162,6 +162,29 @@ class OllamaTests(unittest.TestCase):
                                          'payload': payload}, self.root)
                 self.assertEqual(Stub.recorded, [])
 
+    def test_context_metrics_keep_missing_and_invalid_provider_data_unknown(self):
+        payload = self.payload()
+        payload['measure_context'] = True
+        with patch.object(op, '_installed_model'), patch.object(
+                op, '_http', return_value={
+                    'message': {'content': json.dumps(PLAN)},
+                    'prompt_eval_count': 123, 'total_duration': 1000000,
+                    'prompt_eval_duration': True}) as request:
+            result = op.dispatch(CONFIG, {'protocol': 1, 'action': 'plan_patch',
+                                          'payload': payload}, self.root)
+        metrics = result['context_metrics']
+        self.assertEqual(metrics['prompt_tokens'], 123)
+        self.assertEqual(metrics['server_total_ns'], 1000000)
+        self.assertIsNone(metrics['server_prompt_ns'])
+        self.assertGreater(metrics['loopback_request_ns'], 0)
+        messages = request.call_args.kwargs['payload']['messages']
+        self.assertEqual(metrics['message_characters'], sum(len(m['content']) for m in messages))
+        self.assertNotIn('project_contracts_ack', result)
+        result = op.dispatch(CONFIG, {'protocol': 1, 'action': 'plan_patch',
+                                      'payload': payload}, self.root)
+        self.assertIsNone(result['context_metrics']['prompt_tokens'])
+        self.assertIsNone(result['context_metrics']['server_total_ns'])
+
     def test_project_goal_reaches_model_as_data_not_system_authority(self):
         payload=self.payload()
         payload['project_goal']='Construire une interface accessible pour les débutants.'
