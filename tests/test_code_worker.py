@@ -473,6 +473,31 @@ class ScopedCodeRuntimeTests(unittest.TestCase):
                     self.assertEqual(other.store.mission("same-id").state, "READY")
                 self.assertEqual(list(self.adapters[1].workspace.iterdir()), [])
 
+    def test_demand_projection_and_router_do_not_probe_blocked_dependencies(self):
+        from holding.worker_router import OperationWorkerRouter
+        from unittest.mock import Mock
+        scope = self.settings[0].project_scope
+        with ControlPlane.for_project(self.registry, scope.profile.name,
+                                      expected_digest=scope.digest) as control:
+            control.store.add_missions([Mission("dependent", "example/project",
+                dependencies=("same-id",), operation="local_test")])
+            control.store.grant_for_onboarding(StandingGrant("example/project",
+                frozenset({"local_test"}), int(time.time()) + 600))
+            self.assertEqual(control.store.worker_demand(), frozenset({"code"}))
+            with self.assertRaisesRegex(StoreError, "daemon lease"):
+                control.store.claim_next(online=False)
+            self.assertEqual(control.store.mission("same-id").state, "READY")
+            shared = Mock(return_value="unused")
+            shared.ready.return_value = True
+            router = OperationWorkerRouter({"code":shared, "local_test":shared})
+            self.assertEqual(router.available_operations(demand=control.store.worker_demand()),
+                             frozenset({"code"}))
+            shared.ready.assert_called_once()
+            shared.ready.reset_mock()
+            self.assertEqual(router.available_operations(),
+                             frozenset({"code","local_test"}))
+            shared.ready.assert_called_once()
+
     def test_scoped_router_probes_only_authorized_ready_demand(self):
         from unittest.mock import patch
         settings = self.settings[0]
@@ -543,7 +568,7 @@ class ScopedCodeRuntimeTests(unittest.TestCase):
             self.assertEqual(pool.tick().outcome.action, "COMPLETE")
             self.assertEqual(document.engine.store.local_service_receipt("same-id")["project_digest"], local.digest)
         with ControlPlane.for_project(self.registry, local.profile.name, expected_digest=local.digest) as control:
-            self.assertFalse(control.snapshot().daemon_active)
+            self.assertFalse(control.snapshot().lease_valid)
 
     def test_scoped_qa_and_research_refuse_cross_project_consumers(self):
         from holding.git_journal import GitJournal

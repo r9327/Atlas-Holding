@@ -115,7 +115,7 @@ class LocalProcessAgent:
         """Fresh qualification before inference; no model-supplied path or budget."""
         if self.model_routing is None:
             return
-        from .ollama_protocol import decode_model_config, AdapterError
+        from .ollama_protocol import decode_model_config
         self.last_model_identity = None
         try:
             path, expected = self.config.pinned_arguments[-1]
@@ -135,7 +135,9 @@ class LocalProcessAgent:
             self.last_model_identity = (selection.model_id, selection.model_digest)
         except AgentModelUnavailable:
             raise
-        except (OSError, ValueError, TypeError, AdapterError) as exc:
+        except Exception as exc:
+            # Observer failure is availability loss, not an unsuccessful
+            # generation or permission to launch an unqualified model.
             raise AgentModelUnavailable("Verified model observation unavailable") from exc
 
     @staticmethod

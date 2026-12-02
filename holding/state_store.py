@@ -466,6 +466,7 @@ class StateStore:
              WHERE m.state='READY' AND m.product_decision_required=0
                AND m.failures_without_progress<3
                AND g.enabled=1 AND g.expires_epoch>?
+               AND NOT EXISTS (SELECT 1 FROM missions WHERE state='RUNNING')
                AND NOT EXISTS (
                  SELECT 1 FROM json_each(m.dependencies) d
                  LEFT JOIN missions p ON p.id=d.value
@@ -495,6 +496,8 @@ class StateStore:
             choice = choose_next(self.missions(), self._grants(), now_epoch=now, online=online,
                                  supported_operations=supported_operations)
             if choice.action == "RUN" and choice.mission_id:
+                if self._project_scope is not None and not lease_owner:
+                    raise StoreError("Scoped dispatch requires a daemon lease")
                 updated = self.db.execute(
                     "UPDATE missions SET state='RUNNING', updated_at=? WHERE id=? AND state='READY'",
                     (now, choice.mission_id),

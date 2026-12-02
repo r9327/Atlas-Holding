@@ -178,8 +178,9 @@ class HoldingService:
             return False
 
         try:
-            adapter = LocalProcessAgent(program, should_stop=should_stop_agent,
-                                        model_routing=model_routing, observe_model=observe_model)
+            routing_args = ({} if model_routing is None and observe_model is None else
+                            {"model_routing": model_routing, "observe_model": observe_model})
+            adapter = LocalProcessAgent(program, should_stop=should_stop_agent, **routing_args)
         except BaseException:
             service.close()
             raise
@@ -588,15 +589,20 @@ class ProjectServicePool:
                         self._blocked[index] = result
                         self._retire(index)
                 except LeaseError:
-                    # An independently-owned DB is not an excuse to stop
-                    # other projects or steal its lease.
-                    result = Tick("WAIT_FOR_LEASE", None, "Project writer unavailable")
+                    # Before startup this is a transient busy writer. Once
+                    # started, losing the lease means retirement, not replay.
+                    if service._started:
+                        result = Tick("LEASE_LOST", None, "Project writer lost")
+                        self._blocked[index] = result
+                        self._retire(index)
+                    else:
+                        result = Tick("WAIT_FOR_LEASE", None, "Project writer unavailable")
                 except Exception as exc:
                     # Fail closed for this service, retain its durable state.
                     result = Tick("BLOCKED", None, "Project runtime: " + type(exc).__name__)
                     self._blocked[index] = result
                     self._retire(index)
-            return ProjectTick(scope.profile.name, scope.digest, result)
+            return ProjectTick(scope.profile.name, scope.digest, self._blocked.get(index, result))
         finally:
             self._lock.release()
 
