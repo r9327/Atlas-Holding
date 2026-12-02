@@ -2,6 +2,10 @@
 
 > **Statut : SPEC_ONLY / NOT_RUN.** Ce document versionné appartient à la PR Draft issue de [l'issue #62](https://github.com/r9327/Atlas-Holding/issues/62). Il ne correspond à **aucune optimisation implémentée** ni aucun benchmark réalisé. Base étudiée : `main@7813063b416ebaf945c0ededbfb8fdd448909a29`.
 
+## Position dans l'ordre actif des PR — 02/12/2026
+
+La [séquence canonique de #65](https://github.com/r9327/Atlas-Holding/blob/feat/holding-universal-hub-64/ROADMAP.md#ordre-de-réalisation) gouverne le développement : capacités et intelligence avant présentation. Étape 5 : optimisation du moteur, de l'intelligence, des services et des ressources avant le transport et l'UI complète. Baselines et garde-fous dès l'étape 1, mesures A/B après chaque changement pertinent ; les mesures web/mobile et de recette sont complétées lorsque ces surfaces existent. Aucun blocage artificiel ni gain inventé. L'ordre interne et toutes les exigences de cette PR restent conservés ; l'ordre de fusion suit les dépendances réelles et les certifications exact-SHA.
+
 ## Périmètre
 
 Optimiser le runtime Windows local **Python, PySide6, SQLite, Ollama, MCP, Git, QA et agents** ; augmenter les missions réellement terminées tout en diminuant temps, tokens, contexte, mémoire, CPU, IO et erreurs. Toutes les bonnes pratiques pertinentes doivent être imposées **aussi au futur code** à travers les propriétaires canoniques existants et des tests ciblés. Les règles web hors objet ne justifient aucune dépendance serveur.
