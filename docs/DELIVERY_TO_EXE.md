@@ -1,5 +1,14 @@
 # Atlas Holding — Plan de livraison de l'EXE (V0)
 
+## Mise à jour de la direction de livraison — 02/12/2026
+
+Le [registre actif de ROADMAP.md](../ROADMAP.md#registre-actif-et-frontières) gouverne désormais les dépendances de Holding universelle (issue [#64](https://github.com/r9327/Atlas-Holding/issues/64)). Le tableau V0 ci-dessous est historique : #1–#7 sont fusionnées, #8 est fermée sans fusion et son UI a été portée dans #11. Ne pas rouvrir ni recopier une branche ancienne pour satisfaire mécaniquement une référence V0 ; établir la provenance exacte des composants réellement intégrés et conserver les gates et preuves exigés.
+
+La PR #9 reste propriétaire de l'installateur unique, de la recette Windows et de la distribution. Ses lots REL-U01…05 étendent le scénario installé au worker distant, à l'appairage sécurisé, aux ordres depuis iPhone, au mode local préservé et aux services hors Atlas. Le serveur/API, le registre projet, le cycle des missions et la PWA restent détenus par #64 ; #60/#61 fournissent seulement les outils/advisor effectivement retenus, #63 les baselines, optimisations et preuves de performances. Les dépendances et pins de build sont à recalculer au candidat final. Un pilote nonrelease ne vaut pas autorisation de publier une V1 intermédiaire. Aucun gate Windows/Atlas applicable n'est supprimé.
+
+Le reste du document conserve les contrats de sortie initiaux et leur historique ; il n'annonce pas les fonctionnalités universelles ni les anciennes certifications comme actuelles.
+
+
 Ce document pilote l'ordre des PR **créées en Draft**. Les PR #2–#9 contiennent actuellement des **contrats d'implémentation**, pas du code fini ; toutes les tâches doivent être réalisées et testées avant fusion. Les composants `docs/LOCAL_MCP.md`, `docs/ROADMAP_INTAKE.md` et `docs/ONLINE_REVALIDATION.md` sont des spécifications.
 
 ## Registre des PR
