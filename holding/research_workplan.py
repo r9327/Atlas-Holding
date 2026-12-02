@@ -14,7 +14,7 @@ from pathlib import Path
 from . import ollama_protocol
 from .research_brief import _validate_proposal
 from .roadmap_replan import SafeRoadmapReplanner
-from .state_store import StateStore
+from .state_store import StateStore, StoreError
 from .schema import RESEARCH_WORKPLAN_SCHEMA, apply_schema
 
 _KINDS = frozenset({"code", "research", "simulation", "hardware", "external"})
@@ -154,6 +154,10 @@ class ResearchWorkplanCoordinator:
                 (not isinstance(circuit_config_path, Path)
                  or not circuit_config_path.is_absolute())):
             raise WorkplanError("Explicit absolute circuit simulator config required")
+        try:
+            store.require_project_repository(repository)
+        except StoreError as exc:
+            raise WorkplanError(str(exc)) from exc
         self.store, self.repository, self.config_path = store, repository, config_path
         self.circuit_config_path = circuit_config_path
 

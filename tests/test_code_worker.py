@@ -15,7 +15,7 @@ from holding.control import ControlPlane
 from holding.project_registry import ProjectRegistry
 from holding.service import HoldingService, ServiceSettings, AgentUnavailable
 from holding.process_agent import AgentProgram, LocalProcessAgent
-from holding.state_store import StateStore
+from holding.state_store import StateStore, StoreError
 from holding.roadmap_import import RoadmapImporter
 
 REPO='r9327/Dof-Atlas'
@@ -433,6 +433,81 @@ class ScopedCodeRuntimeTests(unittest.TestCase):
                         expected_digest=self.settings[1].project_scope.digest) as other:
                     self.assertEqual(other.store.mission("same-id").state, "READY")
                 self.assertEqual(list(self.adapters[1].workspace.iterdir()), [])
+
+    def test_scoped_qa_and_research_refuse_cross_project_consumers(self):
+        from holding.git_journal import GitJournal
+        from holding.qa_repair import QaRepairCoordinator
+        from holding.qa_dispatch import ScopedQaDispatcher
+        from holding.qa_scoped import ScopedDoctorRunner
+        from holding.project_chat import ProjectChatCoordinator, ProjectChatError
+        from holding.research_workplan import ResearchWorkplanCoordinator, WorkplanError
+        from holding.research_measurement import MeasurementComparisonService, MeasurementComparisonError
+        import sys
+
+        settings = self.settings[0]
+        with ControlPlane.for_project(self.registry, "project-one",
+                expected_digest=settings.project_scope.digest) as control:
+            store = control.store
+            foreign = self.adapters[1]
+            lease = DaemonLease(store.path, heartbeat=False)
+            runner = ScopedDoctorRunner(foreign, Path(sys.executable).resolve())
+            for call in (
+                lambda: GitJournal(store, foreign, lease_owner=lease.owner),
+                lambda: QaRepairCoordinator(store, foreign, lease),
+                lambda: ScopedQaDispatcher(store, runner),
+                lambda: runner.run_pending(store, "same-id"),
+            ):
+                with self.assertRaisesRegex(StoreError, "different project scopes"):
+                    call()
+            for cls, error, kwargs in (
+                (ProjectChatCoordinator, ProjectChatError, {"config_path": self.root / "model.json"}),
+                (ResearchWorkplanCoordinator, WorkplanError, {"config_path": self.root / "model.json"}),
+                (MeasurementComparisonService, MeasurementComparisonError, {}),
+            ):
+                with self.assertRaisesRegex(error, "Repository differs"):
+                    cls(store, repository="foreign/repository", **kwargs)
+
+    def test_legacy_proof_cannot_settle_scoped_candidate(self):
+        from holding.proofs import ProofVerifier, ProofError
+        import hashlib
+        import hmac
+        settings = self.settings[0]
+        with HoldingService.from_local_agent(
+                settings, program=self.program, git=self.adapters[0],
+                health_directory=settings.project_scope.root, online=lambda: False) as service:
+            service.start()
+            self.assertEqual(service.engine.tick().action, "QA_PENDING")
+            store = service.engine.store
+            candidate = store.mission("same-id").candidate_sha
+            evidence = self.root / "legacy-evidence"
+            evidence.mkdir()
+            artifact = b"legacy full certification"
+            (evidence / "full.json").write_bytes(artifact)
+            payload = {"schema": 1, "mission_id": "same-id", "sha": candidate,
+                       "verdict": "PASS", "runner": "github_certification",
+                       "artifact": "full.json", "artifact_sha256": hashlib.sha256(artifact).hexdigest()}
+            key = b"x" * 32
+            mac = hmac.new(key, json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                                          ensure_ascii=False).encode(), hashlib.sha256).hexdigest()
+            (evidence / "receipt.json").write_text(json.dumps({"payload": payload, "mac": mac}))
+            verifier = ProofVerifier(evidence, key)
+            self.assertEqual(verifier.verify("receipt.json", mission_id="same-id", sha=candidate).verdict, "PASS")
+            with self.assertRaisesRegex(ProofError, "Project-bound signed evidence"):
+                verifier.apply(store, "receipt.json", mission_id="same-id")
+            self.assertEqual(store.mission("same-id").state, "QA_PENDING")
+
+    def test_suspended_scoped_service_does_not_probe_worker(self):
+        from unittest.mock import patch
+        settings = self.settings[0]
+        with ControlPlane.for_project(self.registry, "project-one",
+                expected_digest=settings.project_scope.digest) as control:
+            control.store.set_paused(True)
+        with HoldingService.from_local_agent(
+                settings, program=self.program, git=self.adapters[0],
+                health_directory=settings.project_scope.root, online=lambda: False) as service:
+            with patch.object(service, "_available_operations", side_effect=AssertionError("health probe during pause")):
+                service.start()
+            self.assertEqual(service.engine.store.mission("same-id").state, "READY")
 
     def test_scoped_adapter_refuses_checkout_identity_tampering(self):
         scope = self.settings[0].project_scope

@@ -120,6 +120,10 @@ class ProofVerifier:
         verifier secret or direct SQLite access to an LLM or code worker.
         """
         from .state_store import StoreError
+        # The legacy receipt binds only a mission ID and candidate SHA. Those
+        # may be identical in two projects, so it cannot settle a scoped job.
+        if store.project_scope is not None:
+            raise ProofError("Project-bound signed evidence required; legacy receipt refused")
         if store.background_suspended():
             raise StoreError("Holding paused or stopped; signed QA settlement deferred")
         row = store.db.execute(

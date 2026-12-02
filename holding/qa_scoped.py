@@ -210,6 +210,7 @@ class ScopedDoctorRunner:
 
     def run_pending(self, store: StateStore, mission_id: str) -> ScopedQaResult:
         """Persist one advisory for Control Center. No state transition to DONE."""
+        store.require_project_binding(getattr(self.git, "project_scope", None))
         if store.background_suspended():
             raise StoreError("Holding paused or stopped; scoped QA disabled")
         row = store.db.execute(

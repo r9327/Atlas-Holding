@@ -35,6 +35,7 @@ class GitJournal:
     """Transactional operation journal tied to an exclusive daemon lease."""
 
     def __init__(self, store: StateStore, git: GitWorktrees, *, lease_owner: str):
+        store.require_project_binding(getattr(git, "project_scope", None))
         self.store = store
         self.git = git
         self.lease_owner = lease_owner

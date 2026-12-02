@@ -121,6 +121,11 @@ class StateStore:
     def project_scope(self) -> ProjectScope | None:
         return self._project_scope
 
+    def require_project_binding(self, scope: ProjectScope | None) -> None:
+        """A repository name alone cannot identify a scoped Git runtime."""
+        if self._project_scope != scope:
+            raise StoreError("Adapter and database belong to different project scopes")
+
     def require_project_repository(self, repo: str) -> None:
         """Enforce the existing Git mission boundary for scoped stores only."""
         if self._project_scope is None:

@@ -295,11 +295,11 @@ class HoldingService:
         # a health subprocess. The supervisor may boot suspended so its
         # Control Center can later issue Resume without requiring model access.
         suspended = self.engine.store.background_suspended()
-        available = self._available_operations()
-        if not suspended and (
-                available is not None and not available
-                or not self._worker_ready(available)):
-            raise AgentUnavailable("Coding agent unavailable; refusing to claim tasks")
+        if not suspended:
+            available = self._available_operations()
+            if (available is not None and not available
+                    or not self._worker_ready(available)):
+                raise AgentUnavailable("Coding agent unavailable; refusing to claim tasks")
         quarantined = self.engine.start()
         self._started = True
         # Onboarding provides the exact canonical Git checkout; without it,
