@@ -57,7 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     local_control = actions.add_parser("control-local")
     local_control.add_argument("name")
     local_control.add_argument("--expected-digest", required=True)
-    local_control.add_argument("command", choices=("status", "pause", "resume", "stop", "clear-stop"))
+    local_control.add_argument("command", choices=("status", "pause", "resume", "stop", "clear-stop",
+                                                          "coverage", "closure"))
     backup = actions.add_parser("snapshot-legacy", help="backup a stopped legacy database")
     backup.add_argument("name")
     backup.add_argument("--expected-digest", required=True)
@@ -156,16 +157,24 @@ def main(argv: list[str] | None = None) -> int:
                                 raise StoreError("Roadmap exceeds intake limit")
                             out = asdict(control.import_roadmap(raw.decode("utf-8"), source="operator:local-roadmap"))
                         elif args.action == "authorize-local-documents":
+                            import time
+                            if not args.revoke and args.expires_epoch <= int(time.time()):
+                                raise StoreError("Local grant expiration must be in the future")
                             control.store.grant_local_service(frozenset({"document_import"}),
                                 expires_epoch=args.expires_epoch, enabled=not args.revoke)
                             out = {"status": "REVOKED" if args.revoke else "AUTHORIZED",
                                    "project_digest": scope.digest}
                         elif args.action == "control-local":
-                            if args.command != "status":
-                                actions = {"pause": control.pause, "resume": control.resume,
-                                           "stop": control.request_stop, "clear-stop": control.clear_stop_for_restart}
-                                actions[args.command]()
-                            out = asdict(control.snapshot())
+                            if args.command == "coverage":
+                                out = asdict(control.requirement_coverage())
+                            elif args.command == "closure":
+                                out = asdict(control.closure_status())
+                            else:
+                                if args.command != "status":
+                                    commands = {"pause": control.pause, "resume": control.resume,
+                                                "stop": control.request_stop, "clear-stop": control.clear_stop_for_restart}
+                                    commands[args.command]()
+                                out = asdict(control.snapshot())
                         else:
                             out = control.store.local_service_receipt(args.mission_id)
             except (StoreError, LocalServiceError) as exc:

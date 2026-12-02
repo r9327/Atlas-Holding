@@ -297,6 +297,18 @@ class LocalServiceMissionTests(unittest.TestCase):
         with self.service() as service:
             service.start()
             self.assertEqual(service.engine.tick().action, "COMPLETE")
+        with self.control() as control:
+            self.assertTrue(control.requirement_coverage().ready_to_close)
+            report = control.closure_status()
+            self.assertTrue(report.ready)
+            self.assertEqual(report.reason, "ALL_LOCAL_ARTIFACTS_VERIFIED")
+            self.assertEqual(len(report.mission_proofs), 2)
+            self.assertNotIn("candidate_sha", report.mission_proofs[0])
+            self.assertTrue(all(row.proof_contract == "LOCAL_ARTIFACT_RECEIPT_SHA256"
+                                for row in control.requirement_page()))
+            (self.scope.artifacts / "m-second" / "two.json.batch.json").write_bytes(b"tampered")
+            self.assertFalse(control.closure_status().ready)
+            self.assertEqual(control.requirement_coverage().proven, 1)
 
     def test_changed_source_blocks_without_fake_success(self):
         with self.control() as control:
@@ -375,6 +387,30 @@ class LocalServiceMissionTests(unittest.TestCase):
             with self.assertRaisesRegex(LocalServiceError, "deterministic pinned source"):
                 store.complete_local_service(result, lease_owner=owner)
             self.assertEqual(store.mission("first").state, "RUNNING")
+
+    def test_cli_import_grant_and_run(self):
+        from holding.project_registry_cli import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import time
+
+        def invoke(action, *args):
+            output = StringIO()
+            with redirect_stdout(output):
+                status = main(["--root", str(self.registry.directory), action, self.entry.profile.name,
+                               "--expected-digest", self.entry.digest, *args])
+            self.assertEqual(status, 0)
+            return json.loads(output.getvalue())
+
+        roadmap = self.root / "plan.json"
+        roadmap.write_text(self.plan(), encoding="utf-8")
+        self.assertEqual(invoke("import-local-roadmap", str(roadmap))["added"], ["first", "second"])
+        self.assertEqual(invoke("authorize-local-documents", "--expires-epoch",
+                                str(int(time.time()) + 600))["status"], "AUTHORIZED")
+        self.assertEqual(invoke("run-local", "--once")["action"], "DONE")
+        self.assertEqual(invoke("local-receipt", "first")["mission_id"], "first")
+        self.assertEqual(invoke("run-local", "--once")["action"], "DONE")
+        self.assertTrue(invoke("control-local", "closure")["ready"])
 
     def test_pause_and_revoke_do_not_start_documents(self):
         with self.control() as control:

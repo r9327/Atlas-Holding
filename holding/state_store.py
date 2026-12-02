@@ -510,6 +510,10 @@ class StateStore:
         if self.local_resource is None or not lease_owner:
             raise StoreError("Local recovery requires its project and lease")
         from .local_service import LocalServiceError
+        # Avoid a writer transaction on every idle tick when no recovery exists.
+        if not self.db.execute("SELECT 1 FROM missions WHERE state='RECOVERY_REQUIRED' "
+                               "AND operation='document_import' LIMIT 1").fetchone():
+            return ()
         with self._transaction():
             self._assert_daemon_fence(lease_owner)
             if self.background_suspended():
@@ -529,16 +533,21 @@ class StateStore:
 
     def complete_local_service(self, result, *, lease_owner: str) -> None:
         """Settle only verified on-disk artifact evidence, never a worker's PASS string."""
-        from .local_service import LocalServiceResult, verify_document_result, digest_text
+        from .local_service import LocalServiceResult, LocalServiceError, verify_document_result, digest_text
         if not isinstance(result, LocalServiceResult) or not self.local_service_authorized(
                 result.mission_id, lease_owner=lease_owner):
             raise StoreError("Local service not authorized at settlement")
         scope = self.project_scope
         raw = self.local_service_spec(result.mission_id)
-        receipt = verify_document_result(
-            scope, raw, result, check_sources=True,
-            should_stop=lambda: not self.local_service_authorized(
-                result.mission_id, lease_owner=lease_owner))
+        try:
+            receipt = verify_document_result(
+                scope, raw, result, check_sources=True,
+                should_stop=lambda: not self.local_service_authorized(
+                    result.mission_id, lease_owner=lease_owner))
+        except LocalServiceError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise LocalServiceError("Local artifact verification unavailable") from exc
         digest = digest_text(receipt)
         with self._transaction():
             self._assert_daemon_fence(lease_owner)

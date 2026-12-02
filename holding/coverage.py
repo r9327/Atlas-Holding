@@ -100,9 +100,22 @@ class RequirementCoverage:
         digest = hashlib.sha256(criterion.encode("utf-8")).hexdigest()
         return f"{mission_id}:{digest}:{occurrence}"
 
-    @staticmethod
-    def _status(row) -> str:
+    def _status(self, row, *, local_proofs: list[dict] | None = None) -> str:
         if row["state"] == "DONE":
+            if self.store.local_resource is not None:
+                try:
+                    receipt = self.store.local_service_receipt(row["id"])
+                except (StoreError, OSError, ValueError):
+                    return "UNVERIFIED"
+                if receipt["receipt_sha256"] != row["candidate_sha"]:
+                    return "UNVERIFIED"
+                if local_proofs is not None:
+                    local_proofs.append({
+                        "mission_id": row["id"], "resource_id": self.store.local_resource,
+                        "artifact_receipt_sha256": receipt["receipt_sha256"],
+                        "spec_sha256": receipt["spec_sha256"],
+                    })
+                return "PROVEN"
             if (row["candidate_sha"] and row["candidate_sha"] == row["evidence_sha"]
                     and row["candidate_sha"] == row["proof_sha"]
                     and row["proof_verdict"] == "PASS"):
@@ -114,11 +127,11 @@ class RequirementCoverage:
             return "AWAITING_PROOF"
         return "INCOMPLETE"
 
-    def summary(self) -> CoverageSummary:
+    def summary(self, *, local_proofs: list[dict] | None = None) -> CoverageSummary:
         total = proven = awaiting = blocked = incomplete = missions = 0
         for row in self._rows():
             n = len(self._criteria(row))
-            status = self._status(row)
+            status = self._status(row, local_proofs=local_proofs)
             missions += 1
             total += n
             if status == "PROVEN":
@@ -151,6 +164,9 @@ class RequirementCoverage:
             mid = row["id"]
             if mid < after_mission_id:
                 continue
+            status = self._status(row)
+            proof_contract = ("LOCAL_ARTIFACT_RECEIPT_SHA256" if self.store.local_resource is not None
+                              else "SIGNED_EXACT_SHA_PASS")
             occurrences: dict[str, int] = {}
             for index, criterion in enumerate(self._criteria(row)):
                 seen = occurrences.get(criterion, 0)
@@ -159,9 +175,8 @@ class RequirementCoverage:
                     continue
                 result.append(Requirement(
                     mid, index, criterion, row["state"], row["candidate_sha"],
-                    row["evidence_sha"] if self._status(row) == "PROVEN" else "",
-                    self._status(row),
-                    self._criterion_id(mid, criterion, seen)))
+                    row["evidence_sha"] if status == "PROVEN" else "",
+                    status, self._criterion_id(mid, criterion, seen), proof_contract))
                 if len(result) == limit:
                     return tuple(result)
         return tuple(result)

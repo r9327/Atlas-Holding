@@ -126,6 +126,11 @@ def verify_document_result(scope: ProjectScope, raw_spec: str,
         raise LocalServiceError("Missing document output folder")
     if result.spec_sha256 != digest_text(raw_spec):
         raise LocalServiceError("Service specification changed")
+    if (not isinstance(result.exports, tuple) or len(result.exports) > 2000
+            or any(not isinstance(item, tuple) or len(item) != 2
+                   or not isinstance(item[0], str) or not isinstance(item[1], str)
+                   or not _DIGEST.fullmatch(item[1]) for item in result.exports)):
+        raise LocalServiceError("Invalid local service result digests")
     exports = dict(result.exports)
     if len(exports) != len(result.exports) or set(exports) != set(parameters["sources"]):
         raise LocalServiceError("Incomplete or duplicate document outputs")

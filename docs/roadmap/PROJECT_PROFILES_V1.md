@@ -89,10 +89,13 @@ hard-link peut laisser un staging à inspecter, jamais écrasé.
 CLI opérateur : `scope`, `import-local-roadmap NAME --expected-digest DIGEST FILE`,
 `authorize-local-documents NAME --expected-digest DIGEST --expires-epoch EPOCH`
 (`--revoke` pour retirer), `run-local NAME --expected-digest DIGEST [--once]`,
-`control-local NAME --expected-digest DIGEST status|pause|resume|stop|clear-stop`,
+`control-local NAME --expected-digest DIGEST status|pause|resume|stop|clear-stop|coverage|closure`,
 `local-receipt NAME --expected-digest DIGEST MISSION`. Le dashboard Git
 refuse explicitement les preuves locales tant que son contrat n'est pas
-étendu ; la clôture générique et l'amendement local restent à raccorder.
+étendu. La couverture et la clôture locales utilisent le reçu
+`LOCAL_ARTIFACT_RECEIPT_SHA256` et le verdict `ALL_LOCAL_ARTIFACTS_VERIFIED`,
+jamais une certification GitHub. Le bilan revérifie les exports et échoue
+si un artefact a changé. L'amendement local reste à raccorder.
 Premier service hors Git invoqué explicitement par l'opérateur :
 `project_registry_cli --root PATH import-documents NAME --expected-digest SHA256`.
 Réutilise le Documentaliste existant sur `workspace/` vers `artifacts/`,
