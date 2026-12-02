@@ -49,12 +49,17 @@ de droits Git. `ControlPlane.import_verified_plan` associe le plan exact-SHA
 et ses opérations à l'identité de cette base plutôt qu'à la sélection
 globale. Le contrôle canonique du DAG ne le valide plus deux fois pour un
 même import (HOPT-003/032 : réduction déterministe d'un appel de validation,
-sans prétendre à un gain temporel mesuré). Le moteur, les autres consommateurs de SQLite et les
+sans prétendre à un gain temporel mesuré). La relecture après claim et les
+contrôles Git utilisent désormais `StateStore.mission(id)` sur la clé primaire
+(HOPT-024/035) plutôt qu'une désérialisation complète de la file ; fixture
+1000 missions, EXPLAIN SEARCH et un seul décodage. Aucun benchmark de
+latence ou RAM natif revendiqué. Le moteur, les autres consommateurs de SQLite et les
 services hors Git autonomes ne sont pas encore raccordés à ce point d'entrée.
 Premier service hors Git invoqué explicitement par l'opérateur :
 `project_registry_cli --root PATH import-documents NAME --expected-digest SHA256`.
 Réutilise le Documentaliste existant sur `workspace/` vers `artifacts/`,
-avec limites de taille/nombre, annulation aux frontières des fichiers,
+avec limites de taille/nombre, annulation aux frontières des fichiers
+et interrogation Pause/STOP bornée à 10 Hz pendant les lots,
 refus des liens croisés et journal SQLite de la collection. Les exports
 immutables sont vérifiés puis réutilisés lors d'un retry. Aucun réseau,
 grant Git, modèle ni certification de mission ; l'intégration à l'ordonnanceur

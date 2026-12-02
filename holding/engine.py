@@ -130,7 +130,9 @@ class HoldingEngine:
             raise
         if choice.action != 'RUN' or not choice.mission_id:
             return Tick(choice.action, choice.mission_id, choice.reason)
-        mission = next(m for m in self.store.missions() if m.id == choice.mission_id)
+        mission = self.store.mission(choice.mission_id)
+        if mission is None or mission.state != "RUNNING":
+            raise StoreError("Claimed mission missing or no longer running")
         try:
             # Actual execution must be implemented by a trusted, separately
             # permission-checked adapter. Never execute a raw LLM command here.

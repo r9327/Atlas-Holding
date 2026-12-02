@@ -155,8 +155,8 @@ def import_document_folder(
                 continue
             if file_path.suffix.lower() not in _FORMATS:
                 continue
-            if info.st_nlink != 1:
-                raise DocumentFolderError("source hard links are prohibited")
+            # Windows DirEntry.stat may omit st_nlink; the complete
+            # preflight below uses Path.lstat before any output is written.
             name_key = file_path.name.casefold()
             if name_key in names:
                 raise DocumentFolderError("case-colliding source filenames")

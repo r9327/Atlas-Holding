@@ -13,6 +13,7 @@ from .state_store import StateStore
 
 if TYPE_CHECKING:
     from .project_registry import ProjectRegistry, ProjectScope
+    from .document_folder import FolderImport
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,8 @@ class ControlPlane:
             project_name=scope.profile.name, runtime_profile_digest=scope.digest)
 
     def import_project_documents(self, *, id_field: str = "id",
-                                 max_files: int = 2000, max_total_bytes: int = 256 * 1024 * 1024):
+                                 max_files: int | None = None,
+                                 max_total_bytes: int | None = None) -> FolderImport:
         """Operator-invoked offline service, restricted to a local project's own folders.
 
         This does not claim or certify a Git mission. A cancelled or failed batch
@@ -82,11 +84,30 @@ class ControlPlane:
         with _registry_lock(scope.root):
             if self.store.background_suspended():
                 raise StoreError("Project is paused or stopped")
+            # Avoid multiple SQLite reads per directory entry while still
+            # observing Pause/STOP within 100ms plus the current bounded file.
+            last_check = time.monotonic()
+            stopped = False
+
+            def should_stop() -> bool:
+                nonlocal last_check, stopped
+                now = time.monotonic()
+                if not stopped and now - last_check >= 0.1:
+                    stopped = self.store.background_suspended()
+                    last_check = now
+                return stopped
+
+            limits = {}
+            if max_files is not None:
+                limits["max_files"] = max_files
+            if max_total_bytes is not None:
+                limits["max_total_bytes"] = max_total_bytes
             result = import_document_folder(
                 scope.workspace, scope.artifacts, id_field=id_field,
-                max_files=max_files, max_total_bytes=max_total_bytes,
-                should_stop=self.store.background_suspended)
+                should_stop=should_stop, **limits)
             with self.store._transaction():
+                if self.store.background_suspended():
+                    raise StoreError("Project stopped before batch completion was recorded")
                 self.store._event(None, "DOCUMENT_BATCH_EXPORTED",
                                   f"created:{result.created} reused:{result.reused} bytes:{result.output_bytes}")
             return result

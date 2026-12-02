@@ -216,6 +216,26 @@ class ScopedStateTests(unittest.TestCase):
             self.assertEqual(control.store.missions(), ())
             self.assertEqual(control.store._grants(), ())
 
+    def test_exact_mission_lookup_uses_primary_key_without_full_queue_decode(self):
+        from unittest.mock import patch
+        with self.control(self.a) as control:
+            control.store.add_missions([
+                Mission(f"task-{i}", "example/shared") for i in range(1000)])
+            expected = control.store.missions()[723]
+            plan = control.store.db.execute(
+                "EXPLAIN QUERY PLAN SELECT id,repo FROM missions WHERE id=?",
+                (expected.id,)).fetchone()[3]
+            self.assertIn("SEARCH", plan)
+            with patch.object(control.store, "_mission", wraps=control.store._mission) as decode:
+                self.assertEqual(control.store.mission(expected.id), expected)
+                self.assertIsNone(control.store.mission("not-present"))
+                self.assertEqual(decode.call_count, 1)
+            # Refuse a corrupt cross-project row even in the indexed path.
+            control.store.db.execute("UPDATE missions SET repo='example/foreign' WHERE id=?",
+                                     (expected.id,))
+            with self.assertRaisesRegex(StoreError, "differs from project"):
+                control.store.mission(expected.id)
+
     def test_database_copy_and_legacy_path_refused_without_adoption(self):
         with self.control(self.a) as control:
             control.import_roadmap(roadmap(), source="operator")

@@ -174,6 +174,18 @@ class StateStore:
                 self.require_project_repository(mission.repo)
         return missions
 
+    def mission(self, mission_id: str) -> Mission | None:
+        """Fetch one exact mission through the existing primary key index."""
+        row = self.db.execute(
+            "SELECT id,repo,operation,dependencies,priority,state,candidate_sha,"
+            "evidence_sha,external_required,product_decision_required,failures_without_progress "
+            "FROM missions WHERE id=?", (mission_id,)).fetchone()
+        if row is None:
+            return None
+        result = self._mission(row)
+        self.require_project_repository(result.repo)
+        return result
+
     def _grants(self) -> tuple[StandingGrant, ...]:
         grouped: dict[tuple[str, int, bool], set[str]] = {}
         for row in self.db.execute("SELECT * FROM grants"):
