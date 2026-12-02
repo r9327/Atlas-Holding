@@ -27,7 +27,17 @@ def main(argv: list[str] | None = None) -> int:
                         help="Inspect one tracked mission with --state-db and --plan")
     parser.add_argument("--online", action="store_true",
                         help="Trusted caller assumes network availability; requires --plan")
+    parser.add_argument("--llmfit-report", type=Path, help="Optional pre-captured advisor JSON; never executes llmfit")
+    parser.add_argument("--llmfit-report-sha256")
+    parser.add_argument("--llmfit-worker")
+    parser.add_argument("--llmfit-expected-worker")
+    parser.add_argument("--llmfit-observed-epoch", type=int)
     args = parser.parse_args(argv)
+    advisor_args = (args.llmfit_report, args.llmfit_report_sha256, args.llmfit_worker,
+                    args.llmfit_expected_worker, args.llmfit_observed_epoch)
+    if any(value is not None for value in advisor_args) and (
+            not args.plan or any(value is None for value in advisor_args)):
+        parser.error("Advisor import requires --plan, report, SHA-256, worker identities and observation epoch")
     if (args.state_db is None) != (args.mission_id is None):
         parser.error("--state-db and --mission-id must be supplied together")
     if args.mission_id is not None and not args.plan:
@@ -51,6 +61,14 @@ def main(argv: list[str] | None = None) -> int:
             "network_verification": "NOT_RUN",
             "executes_actions": False,
         }
+        if args.llmfit_report is not None:
+            from .llmfit_advisor import read_advice_file
+            import time
+            payload["llmfit_advice"] = asdict(read_advice_file(
+                args.llmfit_report, expected_sha256=args.llmfit_report_sha256,
+                worker_id=args.llmfit_worker, expected_worker_id=args.llmfit_expected_worker,
+                observed_epoch=args.llmfit_observed_epoch, now_epoch=int(time.time()),
+                minimum_context=8192, disk_free_bytes=report.installation_disk_free_bytes))
         if args.mission_id is not None:
             try:
                 payload["mission_preflight"] = asdict(

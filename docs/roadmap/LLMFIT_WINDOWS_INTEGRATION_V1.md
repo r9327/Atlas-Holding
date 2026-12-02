@@ -68,6 +68,25 @@ L'advisor reste facultatif et s'exécute sur le **worker qui porte le matériel*
 - **D** : tests indépendants par service et matériel, arbitrage entre projets, réutilisation d'un modèle sain, une seule inférence lourde selon les ressources ; changement de modèle à un checkpoint sûr, pas au milieu d'une mutation. Coordination avec HOPT-032/033/036/037/043 de #63 pour ne pas dupliquer sélection/benchmark.
 - **E** : comparer modèle conseillé vs modèle retenu et fallback sans llmfit ; test de worker hors ligne, matériel changé, deux missions en concurrence et service non qualifié. Aucune activation cloud ni coût supplémentaire autorisé.
 
+## Implémentation partielle — lot A
+
+Contrat source vérifié sur [llmfit v1.1.22](https://github.com/AlexsJones/llmfit/tree/v1.1.22)
+(`docs/cli.md`, `llmfit-tui/src/serve_shared.rs`, `tests/cli_smoke.rs`).
+L'archive officielle x64 Windows de cette version est annoncée à 7 307 841
+octets et SHA-256 `cb798f48a361beaed9e59b916cb43266407782e11816e6adc64c0e5adfb1b8c4`
+dans les métadonnées GitHub Release ; ce n'est pas le hash de l'exécutable,
+ni une vérification d'archive téléchargée. Aucun pin d'installation activé.
+L'adaptateur consomme le JSON `recommend --codes`, conserve seulement
+les champs bornés nécessaires, rejette les contextes périmés/étrangers
+et exclut TooTight et estimations incompatibles. Pas de mapping
+HF→Ollama par supposition. `run_advisor` utilise le processus borné
+existant uniquement derrière une isolation offline vérifiée par l'hôte ;
+ce témoin doit encore être implémenté nativement. Le CLI inventaire
+accepte un rapport pré-capturé explicitement épinglé, avec identités
+worker et date, sans exécuter le binaire ni modifier le plan existant.
+Les tests sont des fixtures, pas une preuve native ou un benchmark réel.
+Le lot A reste PARTIAL, B–E non livrés.
+
 ## Matrice de réception
 
 - [ ] A01 — PC Windows x64 propre : installation utilisateur réussie, choix automatique sans nom de modèle ; téléchargement contrôlé, aucun script distant exécuté.
