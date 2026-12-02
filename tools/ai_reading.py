@@ -343,22 +343,22 @@ def _verify_commit(root: Path, sha: str) -> None:
 
 
 def _compare_contracts(root: Path, previous_sha: str,
-                       documents: list[Document]) -> dict:
+                       current: dict[str, str]) -> dict:
     """Compare Git object identities, not readings, permissions or proofs."""
     _verify_commit(root, previous_sha)
-    previous = _tree_blobs(root, previous_sha, tuple(doc.path for doc in documents))
+    previous = _tree_blobs(root, previous_sha, tuple(current))
     changes = []
-    for doc in documents:
-        previous_blob = previous.get(doc.path)
+    for path, current_blob in current.items():
+        previous_blob = previous.get(path)
         if previous_blob is None:
             status = "MISSING_OR_NONREGULAR_BEFORE"
-        elif previous_blob == doc.git_blob_sha:
+        elif previous_blob == current_blob:
             status = "UNCHANGED_BLOB"
         else:
             status = "CHANGED_BLOB"
         changes.append({
-            "path": doc.path, "previous_blob_sha": previous_blob,
-            "current_blob_sha": doc.git_blob_sha, "status": status,
+            "path": path, "previous_blob_sha": previous_blob,
+            "current_blob_sha": current_blob, "status": status,
         })
     return {
         "previous_commit": previous_sha,
@@ -374,7 +374,7 @@ def _compare_contracts(root: Path, previous_sha: str,
 def _first_order_plan(root: Path, sha: str, task: str, risk: str, provider: str,
                       paths: tuple[str, ...], checked: dict[str, str],
                       selected: tuple[str, ...], unresolved_paths: list[str],
-                      lot_paths: tuple[str, ...]) -> dict:
+                      lot_paths: tuple[str, ...], previous_sha: str | None) -> dict:
     # Only validate paths in the committed tree. Do not fetch a source or
     # rules blob here: the first useful read belongs to the calling agent.
     available = _tree_blobs(root, sha, selected)
@@ -393,7 +393,7 @@ def _first_order_plan(root: Path, sha: str, task: str, risk: str, provider: str,
         action = {"kind": "READ_EXACT_SOURCE", "path": exact_source}
     else:
         action = {"kind": "LOCATE_SCOPE_READ_ONLY"}
-    return {
+    plan = {
         "kind": "FIRST_ORDER_READ_ONLY",
         "commit": sha,
         "task": task,
@@ -410,6 +410,19 @@ def _first_order_plan(root: Path, sha: str, task: str, risk: str, provider: str,
         "selected_contract_texts": "NOT_RETRIEVED",
         "mutation_authorized": False,
     }
+    if previous_sha is not None:
+        comparison = _compare_contracts(root, previous_sha, {
+            path: available[path] for path in selected if path in available
+        })
+        entries = comparison.pop("contracts")
+        comparison.update(
+            unchanged_count=sum(entry["status"] == "UNCHANGED_BLOB" for entry in entries),
+            changed_paths=[entry["path"] for entry in entries if entry["status"] == "CHANGED_BLOB"],
+            missing_or_nonregular_before=[entry["path"] for entry in entries
+                                          if entry["status"] == "MISSING_OR_NONREGULAR_BEFORE"],
+        )
+        plan["comparison"] = comparison
+    return plan
 
 
 def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
@@ -423,7 +436,7 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     Retrieval proves neither reading by an agent nor permission to mutate.
     No project rules, provider token telemetry, or runtime preflight is inferred.
     """
-    if first_order and (bootstrap or include_contracts or receipt or previous_sha is not None):
+    if first_order and (bootstrap or include_contracts or receipt):
         raise ReadingError("First-order output cannot include document contents or receipts")
     if (len(paths) > MAX_SCOPE_PATHS or len(lot_paths) > MAX_LOT_PATHS
             or any(not isinstance(path, str) or len(path) > MAX_PATH_LENGTH
@@ -470,7 +483,7 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     selected = tuple(dict.fromkeys(selected))
     if first_order:
         return _first_order_plan(root, sha, task, risk, provider, paths, checked, selected,
-                                 unresolved_paths, lot_paths)
+                                 unresolved_paths, lot_paths, previous_sha)
     retrieved_by_path = {
         doc.path: (doc, text) for doc, text in _documents(
             root, sha, tuple(path for path in selected if path != PROFILE),
@@ -480,8 +493,9 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     retrieved = [retrieved_by_path[path] for path in selected]
     documents = [doc for doc, _ in retrieved]
     total = sum(doc.characters for doc in documents)
-    comparison = (_compare_contracts(root, previous_sha, documents)
-                  if previous_sha is not None else None)
+    comparison = (_compare_contracts(root, previous_sha, {
+        doc.path: doc.git_blob_sha for doc in documents
+    }) if previous_sha is not None else None)
     clean = not _git(root, "status", "--porcelain", "--untracked-files=normal")
     current = _git(root, "rev-parse", "--verify", "HEAD").strip() == sha.encode()
     report = {
@@ -696,10 +710,11 @@ def main() -> int:
     receipts.add_argument("--guarded-patch", type=Path, metavar="RECEIPT",
                           help="Verify receipt, apply and stage scoped first text patch from stdin")
     args = parser.parse_args()
-    if (args.first_order or args.receipt_only or args.verify_receipt
-            or args.guarded_patch is not None) and (
+    if args.first_order and (args.bootstrap or args.include_contracts):
+        parser.error("First-order mode cannot include document contents or bootstrap")
+    if (args.receipt_only or args.verify_receipt or args.guarded_patch is not None) and (
             args.bootstrap or args.include_contracts or args.previous_sha is not None):
-        parser.error("First-order, receipt and guarded-patch modes cannot include inventory output options")
+        parser.error("Receipt and guarded-patch modes cannot include inventory output options")
     try:
         if args.guarded_patch is not None:
             try:

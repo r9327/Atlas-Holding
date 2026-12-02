@@ -9,6 +9,12 @@ Ce document est l'entrée canonique pour les contributions IA au dépôt **Atlas
 3. Avec GitHub seul, lire le fichier au SHA épinglé, puis les contrats obligatoires d'AGENTS.md et ceux du lot, par blobs au même SHA. Si un texte manque, poursuivre le diagnostic indépendant et suspendre la seule mutation concernée.
 4. Avant la première écriture, lire les textes applicables en entier et suivre la boucle ci-dessous. Le mode `--include-contracts` est une exportation explicite; ne pas l'utiliser comme étape de démarrage. Aucun reçu ne donne un droit d'écriture.
 
+En reprise, ajouter `--previous-sha SHA_PRECEDENT` au `--first-order` :
+le plan compare les blobs des contrats actuellement sélectionnés sans relire
+leurs textes. Il distingue les changements, les absences antérieures et les
+contrats actuels manquants. Cette comparaison ne vérifie ni le scope historique,
+ni une lecture antérieure, ni une permission ou une preuve transférable.
+
 ### Premier patch en local
 
 Après avoir lu les contrats complets, générer le reçu en dehors du worktree

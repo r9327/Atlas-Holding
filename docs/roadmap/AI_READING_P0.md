@@ -297,3 +297,22 @@ Les sources du routeur et du lecteur Git ont été vérifiées par empreinte de
 blob. Le contrôle statique IA a été exécuté sur données de fixture ; checkout
 complet, suite complète, Windows natif et certification du nouveau HEAD
 restent NOT_RUN. Aucun changement de permission, runtime ou workflow.
+
+
+### AIR-006 — comparaison compacte au premier ordre de reprise
+
+Le mode `--first-order --previous-sha SHA_PRECEDENT` réutilise le comparateur
+existant pour les blobs des contrats actuellement sélectionnés. Il renvoie
+un compteur inchangé et les chemins modifiés ou absents/non réguliers avant,
+sans exporter les empreintes détaillées ni charger les textes des contrats.
+Les contrats absents au SHA courant restent bloquants. Le scope historique,
+la lecture, les permissions et la réutilisation des preuves restent non
+vérifiés/non autorisés ; les règles complètes restent obligatoires avant édition.
+
+Régression du mode combiné reproduite, puis onze tests ciblés sur dépôts Git
+fixtures Linux réussis, dont les tests existants de comparaison détaillée,
+lecture groupée et premier ordre. Un seul blob de contenu (profil consultatif)
+est lu pour le premier ordre de reprise ; le JSON du scénario nominal reste
+sous 3 000 octets. Pas de mesure fournisseur déduite. Contrôle de politique sur
+fixture réussi ; checkout complet, Windows natif et certification au nouveau
+HEAD NOT_RUN. Le raccord de reprise runtime reste distinct. AIR-006 PARTIAL.

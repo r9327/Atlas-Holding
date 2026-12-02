@@ -574,6 +574,48 @@ class ReadingInventoryTests(unittest.TestCase):
         self.assertEqual(batches[0].kwargs["stdin"].splitlines(),
                          [self.git("rev-parse", self.sha + ":" + PROFILE).encode("ascii")])
 
+    def test_first_order_resume_compares_rules_without_retrieving_texts(self):
+        restored = "docs/QUALITY_RELEASE_GATES.md"
+        (self.root / restored).unlink()
+        previous = self.commit()
+        self.write(restored, "restored")
+        self.write("AGENTS.md", "updated")
+        current = self.commit()
+        scope = ("holding/engine.py",)
+        lots = ("docs/roadmap/ACTIVE.md",)
+        with patch.object(ai_reading, "_git", wraps=ai_reading._git) as calls:
+            plan = inventory(self.root, current, "localized_fix", scope,
+                             lot_paths=lots, first_order=True, previous_sha=previous)
+        self.assertTrue(plan["scope_resolved"])
+        self.assertFalse(plan["mutation_authorized"])
+        self.assertEqual(plan["selected_contract_texts"], "NOT_RETRIEVED")
+        comparison = plan["comparison"]
+        self.assertEqual(comparison["previous_commit"], previous)
+        self.assertEqual(comparison["changed_paths"], ["AGENTS.md"])
+        self.assertEqual(comparison["missing_or_nonregular_before"], [restored])
+        self.assertEqual(comparison["unchanged_count"], len(plan["required_before_edit"]) - 2)
+        self.assertNotIn("contracts", comparison)
+        for field in ("previous_scope_verified", "previous_reading_verified",
+                      "reading_reuse_authorized", "proof_reuse_authorized"):
+            self.assertFalse(comparison[field])
+        batches = [call for call in calls.call_args_list
+                   if call.args[1:] == ("cat-file", "--batch")]
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0].kwargs["stdin"].splitlines(),
+                         [self.git("rev-parse", current + ":" + PROFILE).encode("ascii")])
+        cli = self.receipt_cli("--first-order", "--previous-sha", previous, sha=current)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertEqual(json.loads(cli.stdout)["comparison"], comparison)
+        self.assertLess(len(cli.stdout), 3000)
+        (self.root / OPERATING_CONTRACT).unlink()
+        missing = self.commit()
+        blocked = self.receipt_cli("--first-order", "--previous-sha", current, sha=missing)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn(OPERATING_CONTRACT, json.loads(blocked.stdout)["missing_contracts"])
+        with self.assertRaises(ReadingError):
+            inventory(self.root, missing, "localized_fix", scope,
+                      first_order=True, previous_sha="HEAD")
+
     def test_first_order_cli_reports_blockers_and_keep_diagnosis_read_only(self):
         clean = self.receipt_cli("--first-order")
         self.assertEqual(clean.returncode, 0, clean.stderr)
