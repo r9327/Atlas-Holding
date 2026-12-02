@@ -18,7 +18,7 @@ from typing import Iterable, Iterator, TYPE_CHECKING
 
 from .autonomy import (Decision, KNOWN_OPERATIONS, LOCAL_OPERATIONS, Mission, StandingGrant,
                        choose_next, operations_for_resource)
-from .schema import CORE_SCHEMA, apply_schema
+from .schema import CORE_SCHEMA, LOCAL_SERVICE_SCHEMA, apply_schema
 from .standing_grant import (
     StandingGrantError, authorize_operation, serialize_github_authorization,
     validate_standing_grant_record,
@@ -238,6 +238,8 @@ class StateStore:
             return
         for mission in incoming:
             self.require_project_repository(mission.repo)
+            if isinstance(mission.repo, str) and mission.repo.startswith("local:"):
+                raise StoreError("Local service requires a registered typed roadmap")
         with self._transaction():
             old = self.missions()
             seen = {m.id for m in old}
@@ -481,6 +483,99 @@ class StateStore:
         if updated.rowcount != 1:
             raise StoreError(f"Invalid transition for {mission_id}: expected {source}")
         self._event(mission_id, f"{source}_TO_{destination}", reason)
+
+    def local_service_spec(self, mission_id: str) -> str:
+        from .local_service import document_spec
+        mission = self.mission(mission_id)
+        if self.local_resource is None or mission is None or mission.operation not in LOCAL_OPERATIONS:
+            raise StoreError("Expected registered local service mission")
+        row = self.db.execute("SELECT spec_json FROM mission_specs WHERE id=?", (mission_id,)).fetchone()
+        if row is None:
+            raise StoreError("Local service specification missing")
+        document_spec(row[0], mission_id)
+        return row[0]
+
+    def local_service_authorized(self, mission_id: str, *, lease_owner: str) -> bool:
+        if not lease_owner:
+            return False
+        self._assert_daemon_fence(lease_owner)
+        mission = self.mission(mission_id)
+        return bool(self.local_resource and mission is not None
+                    and mission.state == "RUNNING" and not self.background_suspended()
+                    and any(g.allows(mission.repo, mission.operation, int(time.time()))
+                            for g in self._grants()))
+
+    def recover_local_services(self, *, lease_owner: str) -> tuple[str, ...]:
+        """Only immutable, create-only local operations may replay after a crash."""
+        if self.local_resource is None or not lease_owner:
+            raise StoreError("Local recovery requires its project and lease")
+        from .local_service import LocalServiceError
+        with self._transaction():
+            self._assert_daemon_fence(lease_owner)
+            if self.background_suspended():
+                return ()
+            recovered = []
+            for row in self.db.execute(
+                    "SELECT id FROM missions WHERE state='RECOVERY_REQUIRED' "
+                    "AND operation='document_import' ORDER BY id").fetchall():
+                try:
+                    self.local_service_spec(row["id"])
+                except (StoreError, LocalServiceError):
+                    continue
+                self._transition(row["id"], "RECOVERY_REQUIRED", "READY",
+                                 "Create-only service; retry revalidates every existing export")
+                recovered.append(row["id"])
+            return tuple(recovered)
+
+    def complete_local_service(self, result, *, lease_owner: str) -> None:
+        """Settle only verified on-disk artifact evidence, never a worker's PASS string."""
+        from .local_service import LocalServiceResult, verify_document_result, digest_text
+        if not isinstance(result, LocalServiceResult) or not self.local_service_authorized(
+                result.mission_id, lease_owner=lease_owner):
+            raise StoreError("Local service not authorized at settlement")
+        scope = self.project_scope
+        raw = self.local_service_spec(result.mission_id)
+        receipt = verify_document_result(
+            scope, raw, result, should_stop=lambda: not self.local_service_authorized(
+                result.mission_id, lease_owner=lease_owner))
+        digest = digest_text(receipt)
+        with self._transaction():
+            self._assert_daemon_fence(lease_owner)
+            if (not self.local_service_authorized(result.mission_id, lease_owner=lease_owner)
+                    or self.local_service_spec(result.mission_id) != raw):
+                raise StoreError("Local service authorization or specification changed")
+            apply_schema(self.db, LOCAL_SERVICE_SCHEMA)
+            self.db.execute(
+                "INSERT INTO local_service_receipts VALUES(?,?,?,?,?)",
+                (result.mission_id, result.spec_sha256, digest, receipt, int(time.time())))
+            self._transition(result.mission_id, "RUNNING", "DONE", "verified local artifact:" + digest)
+            self.db.execute(
+                "UPDATE missions SET candidate_sha=?,evidence_sha=?,failures_without_progress=0 WHERE id=?",
+                (digest, digest, result.mission_id))
+
+    def local_service_receipt(self, mission_id: str) -> dict:
+        from .local_service import LocalServiceResult, verify_document_result, digest_text
+        mission = self.mission(mission_id)
+        if (self.local_resource is None or mission is None or mission.state != "DONE"
+                or not DIGEST_RE.fullmatch(mission.candidate_sha)
+                or mission.candidate_sha != mission.evidence_sha):
+            raise StoreError("No completed local service evidence")
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                               "AND name='local_service_receipts'").fetchone():
+            raise StoreError("Missing local service receipt")
+        row = self.db.execute("SELECT * FROM local_service_receipts WHERE mission_id=?",
+                              (mission_id,)).fetchone()
+        raw_spec = self.local_service_spec(mission_id)
+        if (row is None or row["receipt_sha256"] != mission.candidate_sha
+                or digest_text(row["receipt_json"]) != mission.candidate_sha
+                or row["spec_sha256"] != digest_text(raw_spec)):
+            raise StoreError("Local service receipt is stale or damaged")
+        receipt = json.loads(row["receipt_json"])
+        result = LocalServiceResult(mission_id, row["spec_sha256"],
+                                    tuple(sorted(receipt["exports"].items())))
+        if verify_document_result(self.project_scope, raw_spec, result) != row["receipt_json"]:
+            raise StoreError("Local service receipt does not match artifacts")
+        return {"receipt_sha256": mission.candidate_sha, **receipt}
 
     def checkpoint(self, mission_id: str, candidate_sha: str, *,
                    lease_owner: str | None = None) -> None:

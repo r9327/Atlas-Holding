@@ -53,8 +53,8 @@ class ServiceSettings:
             raise ValueError("The service database path must be absolute")
         if self.project_scope is not None:
             self.project_scope.verify()
-            if self.database != self.project_scope.database or self.project_scope.profile.repository is None:
-                raise ValueError("Service requires a matching Git project scope")
+            if self.database != self.project_scope.database:
+                raise ValueError("Service requires a matching project scope")
         if not 0.05 <= self.idle_seconds <= 3600:
             raise ValueError("The polling interval must be between 0.05 and 3600 seconds")
 
@@ -79,9 +79,12 @@ class HoldingService:
                  *, online: Callable[[], bool], recovery_git: GitWorktrees | None = None):
         if not callable(worker) or not callable(getattr(worker, "ready", None)):
             raise AgentUnavailable("A trusted worker with a health check is mandatory")
-        if settings.project_scope is not None and (
-                recovery_git is None or recovery_git.project_scope != settings.project_scope):
-            raise AgentUnavailable("Scoped service requires a matching Git adapter")
+        if settings.project_scope is not None:
+            if settings.project_scope.profile.kind == "git" and (
+                    recovery_git is None or recovery_git.project_scope != settings.project_scope):
+                raise AgentUnavailable("Scoped service requires a matching Git adapter")
+            if settings.project_scope.profile.kind == "local" and recovery_git is not None:
+                raise AgentUnavailable("Local service cannot enroll a Git adapter")
         self.settings = settings
         self.worker = worker
         self.engine = (HoldingEngine(settings.database, worker, online=online)
@@ -103,6 +106,28 @@ class HoldingService:
         self._mcp_last_refresh = 0.0
         self._mcp_blocked = False
         self.last_mcp_error: str | None = None
+
+    @classmethod
+    def from_local_services(cls, settings: ServiceSettings) -> HoldingService:
+        """Enroll the fixed offline service adapter, with no model or network."""
+        if settings.project_scope is None or settings.project_scope.profile.kind != "local":
+            raise AgentUnavailable("Explicit local project required")
+        from .local_service import LocalDocumentWorker
+
+        class _Unbound:
+            def ready(self):
+                return False
+            def __call__(self, mission):
+                raise AgentUnavailable("Worker not bound")
+
+        service = cls(settings, _Unbound(), online=lambda: False)
+        worker = LocalDocumentWorker(
+            service.engine.store, service.engine.lease,
+            should_stop=lambda: service._stop.is_set() or not service.resource_guard.check().safe)
+        router = OperationWorkerRouter({"document_import": worker})
+        service.worker = service.engine.worker = router
+        service.engine.supported_operations = frozenset({"document_import"})
+        return service
 
     @classmethod
     def from_local_agent(cls, settings: ServiceSettings, *, program,
@@ -323,6 +348,8 @@ class HoldingService:
         The installation supervisor owns and provisions the secret. It MUST
         enforce native Windows ACLs before passing a key to this method.
         """
+        if self.engine.store.local_resource is not None:
+            raise RuntimeError("Local artifact evidence dashboard contract is not yet available")
         if not self._started or self._dashboard_ipc is not None:
             raise RuntimeError("Dashboard may be enabled once after service start")
         from .dashboard_ipc import DashboardIpcServer

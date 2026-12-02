@@ -13,7 +13,10 @@ import time
 from typing import Any
 
 from .autonomy import Mission, KNOWN_OPERATIONS, LOCAL_OPERATIONS, choose_next
-from .local_service import parse_local_document_roadmap, validate_document_parameters
+from .local_service import (
+    DOCUMENT_ACCEPTANCE, LocalServiceError, parse_local_document_roadmap,
+    validate_document_parameters, validate_local_mission_id,
+)
 from .state_store import StateStore, StoreError
 from .schema import ROADMAP_SCHEMA, apply_schema
 
@@ -95,7 +98,6 @@ def _parse_missions(doc: dict[str, Any], *,
         normalized = dict(item, depends_on=deps, priority=priority,
                           external_required=flags[0], product_decision_required=flags[1])
         if local:
-            from .local_service import DOCUMENT_ACCEPTANCE, LocalServiceError, validate_local_mission_id
             try:
                 validate_local_mission_id(mid)
                 if acceptance != [DOCUMENT_ACCEPTANCE] or flags[0]:
@@ -146,7 +148,6 @@ class RoadmapImporter:
             self.store.require_project_repository(doc["repo"])
             local = False
         else:
-            from .local_service import LocalServiceError
             try:
                 doc = parse_local_document_roadmap(raw, self.store.local_resource)
             except LocalServiceError as exc:

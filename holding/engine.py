@@ -14,6 +14,7 @@ from .autonomy import Mission
 from .daemon_lease import DaemonLease, LeaseError
 from .process_agent import AgentInterrupted
 from .state_store import StateStore, StoreError
+from .local_service import LocalServiceResult, LocalServiceError, LocalServiceInterrupted, LocalServiceUnavailable
 
 if TYPE_CHECKING:
     from .project_registry import ProjectScope
@@ -46,8 +47,6 @@ class HoldingEngine:
     def __init__(self, db_path: str | Path, worker: Worker, *, online: Callable[[], bool],
                  supported_operations: frozenset[str] | None = None,
                  _project_scope: ProjectScope | None = None):
-        if _project_scope is not None and _project_scope.profile.repository is None:
-            raise StoreError("Non-Git service mission contract is not yet available")
         self.store = (StateStore(db_path) if _project_scope is None else
                       StateStore(db_path, _project_scope=_project_scope))
         self.worker = worker
@@ -113,6 +112,8 @@ class HoldingEngine:
         if self.store.background_suspended():
             return Tick('WAIT', None, 'Holding paused or stopped')
         try:
+            if self.store.local_resource is not None:
+                self.store.recover_local_services(lease_owner=self.lease.owner)
             # A broken network detector must not take down offline coding.
             # Only an actual bool True can authorize external-required work.
             # Offline-only roadmaps must not poll an unrelated network API
@@ -145,6 +146,22 @@ class HoldingEngine:
             # permission-checked adapter. Never execute a raw LLM command here.
             outcome = self.worker(mission)
             self.lease.assert_owned()
+            if self.store.local_resource is not None:
+                if not isinstance(outcome, LocalServiceResult) or outcome.mission_id != mission.id:
+                    raise WorkerBlocked("Local service worker returned no bound artifact result")
+                if not self.store.local_service_authorized(mission.id, lease_owner=self.lease.owner):
+                    raise LocalServiceInterrupted("Local service authorization interrupted")
+                try:
+                    self.store.complete_local_service(outcome, lease_owner=self.lease.owner)
+                except LocalServiceError as exc:
+                    if not self.store.local_service_authorized(mission.id, lease_owner=self.lease.owner):
+                        raise LocalServiceInterrupted("Local service settlement interrupted") from exc
+                    raise
+                except StoreError as exc:
+                    if str(exc) != "DAEMON_LEASE_LOST":
+                        raise LocalServiceInterrupted("Local service settlement needs inspection") from exc
+                    raise
+                return Tick("DONE", mission.id, "Verified pinned document exports")
             from .sync_worker import VerifiedGitHubSync
             if isinstance(outcome, VerifiedGitHubSync):
                 self.store.complete_github_sync_mission(
@@ -157,16 +174,19 @@ class HoldingEngine:
                 raise TypeError('Trusted worker returned an unsupported outcome')
             self.store.checkpoint(
                 mission.id, outcome, lease_owner=self.lease.owner)
+        except LocalServiceUnavailable as deferred:
+            self.store.defer_running(mission.id, type(deferred).__name__, lease_owner=self.lease.owner)
+            return Tick("WAIT_FOR_WORKER", mission.id, str(deferred))
         except WorkerDeferred as deferred:
             self.store.defer_running(
                 mission.id, type(deferred).__name__, lease_owner=self.lease.owner)
             return Tick('WAIT_FOR_NETWORK', mission.id, str(deferred))
-        except WorkerInspectionRequired as uncertain:
+        except (WorkerInspectionRequired, LocalServiceInterrupted) as uncertain:
             self.store.interrupt_running(
                 mission.id, lease_owner=self.lease.owner,
                 reason=str(uncertain))
             return Tick('RECOVERY_REQUIRED', mission.id, str(uncertain))
-        except WorkerBlocked as blocked:
+        except (WorkerBlocked, LocalServiceError) as blocked:
             self.store.block_running(
                 mission.id, str(blocked), lease_owner=self.lease.owner)
             return Tick('BLOCKED', mission.id, str(blocked))

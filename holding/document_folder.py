@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+import tempfile
 from typing import Callable
 
 from .document_csv import ingest_csv_records
@@ -227,18 +228,22 @@ def import_document_folder(
                 export_digests.append((source.name, digest))
             reused += 1
             continue
+        # A partial write is never published under the final export name.
+        # Hard-link publication is create-only on NTFS/POSIX. If a power loss
+        # leaves an extra link, subsequent validation refuses that artifact.
+        fd, stage = tempfile.mkstemp(prefix=".export-", dir=output_dir)
         try:
-            with target.open("xb") as out:
-                try:
-                    out.write(wire)
-                    out.flush()
-                    os.fsync(out.fileno())
-                except OSError:
-                    out.close()
-                    target.unlink(missing_ok=True)
-                    raise
-        except FileExistsError as exc:
-            raise DocumentFolderError("output created concurrently") from exc
+            with os.fdopen(fd, "wb") as out:
+                out.write(wire)
+                out.flush()
+                os.fsync(out.fileno())
+            check_stop()
+            try:
+                os.link(stage, target)
+            except FileExistsError as exc:
+                raise DocumentFolderError("output created concurrently") from exc
+        finally:
+            Path(stage).unlink(missing_ok=True)
         created += 1
         if expected_sources is not None:
             export_digests.append((source.name, hashlib.sha256(wire).hexdigest()))

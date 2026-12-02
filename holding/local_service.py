@@ -23,6 +23,14 @@ class LocalServiceError(ValueError):
     pass
 
 
+class LocalServiceInterrupted(RuntimeError):
+    pass
+
+
+class LocalServiceUnavailable(RuntimeError):
+    pass
+
+
 def _unique_pairs(pairs):
     out = {}
     for key, value in pairs:
@@ -145,3 +153,64 @@ def verify_document_result(scope: ProjectScope, raw_spec: str,
     return canonical({"schema": "local-service-receipt/v1", "project_digest": scope.digest,
                       "mission_id": result.mission_id, "spec_sha256": result.spec_sha256,
                       "operation": "document_import", "exports": exports})
+
+
+class LocalDocumentWorker:
+    """Trusted adapter using the existing immutable folder importer and lease."""
+
+    def __init__(self, store, lease, *, should_stop):
+        self.store, self.lease = store, lease
+        self.should_stop = should_stop
+
+    def ready(self) -> bool:
+        return self.store.local_resource is not None
+
+    def __call__(self, mission):
+        import time
+        from .document_folder import import_document_folder, DocumentFolderError
+        from .project_registry import _registry_lock, ProjectRegistryError, _safe_existing
+
+        scope = self.store.project_scope
+        if (scope is None or mission.repo != self.store.local_resource
+                or mission.operation != "document_import"):
+            raise LocalServiceError("Foreign local service mission")
+        raw = self.store.local_service_spec(mission.id)
+        params = document_spec(raw, mission.id)
+        if not self.store.local_service_authorized(mission.id, lease_owner=self.lease.owner):
+            raise LocalServiceUnavailable("Local service grant absent")
+        folder = output_folder(scope, mission.id)
+        stopped = False
+        last_check = 0.0
+        last_resource_check = 0.0
+
+        def stop():
+            nonlocal stopped, last_check, last_resource_check
+            if stopped:
+                return True
+            now = time.monotonic()
+            if now - last_check >= 0.1:
+                last_check = now
+                if not self.store.local_service_authorized(mission.id, lease_owner=self.lease.owner):
+                    stopped = True
+                    return True
+            if now - last_resource_check >= 1.0:
+                last_resource_check = now
+                stopped = bool(self.should_stop())
+            return stopped
+
+        try:
+            with _registry_lock(scope.root):
+                scope.verify()
+                _safe_existing(folder, directory=True)
+                # Revalidate direct prerequisite artifacts before relying on them.
+                for dep in mission.dependencies:
+                    self.store.local_service_receipt(dep)
+                report = import_document_folder(scope.workspace, folder, id_field=params["id_field"],
+                                                expected_sources=params["sources"], should_stop=stop)
+                if stop():
+                    raise LocalServiceInterrupted("Local service interrupted at safe boundary")
+                return LocalServiceResult(mission.id, digest_text(raw), report.export_digests)
+        except (DocumentFolderError, LocalServiceError, ProjectRegistryError, OSError) as exc:
+            if stopped:
+                raise LocalServiceInterrupted("Local service interrupted at safe boundary") from exc
+            raise LocalServiceError("Local document service: " + str(exc)) from exc
