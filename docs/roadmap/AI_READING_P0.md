@@ -1,5 +1,5 @@
 # P0 — Lecture IA compacte et fiable
-Date : 02/12/2026 · Statut : PARTIAL — inventaire, bootstrap et reprise consultatifs · Risque : HIGH (règles et validation, pas de permission nouvelle).
+Date : 02/12/2026 · Statut : PARTIAL — lecture et reçus consultatifs, compaction non activée · Risque : HIGH (règles et validation, pas de permission nouvelle).
 
 ## Résultat visé et limites
 Réduire le temps entre le premier ordre et le premier acte de développement pertinent, ainsi que les tokens et appels de lecture, sans réduire la qualité, les exigences, le niveau de preuve ou les contrôles existants. Priorité indépendante d'Opti V3, sans attendre la fin des autres PR. Une seule autorité par obligation, pas de deuxième routeur, moteur de validation, mémoire, registre ou workflow CI. Ne pas traiter le symptôme iOS comme cause démontrée; mesurer séparément latence réseau, fournisseur, outils et contexte. Aucune migration Doctor, refonte runtime, nouvelle dépendance obligatoire, dépense, permission ou modification de ruleset dans ce lot.
@@ -47,41 +47,58 @@ Volume indicatif : AGENTS.md 9 753, AI_ENTRYPOINT.md 3 320, ZERO_TRUST_RULES.md 
 
 État d'ouverture : plan documentaire uniquement; tests, moteur, modèle local, CI finale et certification NOT_RUN.
 
-## Suivi du développement — 02/12/2026
 
-- AIR-001 : PARTIAL. Baseline statique des textes et inventaire documentaire, sans télémétrie d'injection réelle.
-- AIR-002 : PENDING. Aucun raccourcissement des contrats permanents avant preuve de couverture.
-- AIR-003 : PARTIAL. `tools/ai_reading.py` inventorie au commit exact les contrats Holding, en lecture seule. Déduplication, SHA-256, tailles, profils consultatifs, périmètres exacts, repli conservateur en cas de doute, contrôle HEAD/worktree. Les changements de sources gardent tous les groupes connus; seule la consultation directe d'un contrat identifié réduit la route. Le périmètre projet cible, la couverture transitive exhaustive et le raccord aux agents restent ouverts.
-- AIR-004…008 : PENDING. Aucune mesure de prompt fournisseur, aucun préflight runtime, aucun checkpoint/handoff intégré, aucune qualification A/B, aucune certification.
+## Suivi actif — 02/12/2026
 
-Preuve ciblée : 10 tests unittest réussis dans des dépôts Git fixtures isolés sous Linux; fichiers testés à l'identique (objets Git `c6606f3218898e2e8fdf2c1450afa00f5419417d` pour l'outil et `a79fd206e95aea663604d738e8347a73ab3d5732` pour les tests). Le checkout intégral du dépôt n'a pas été accessible depuis l'environnement de test. Vérifications globales de politique/architecture et intégration réelle non exécutées; CI finale réservée au candidat complet. Aucun gain de tokens/latence n'est revendiqué.
+Candidat code : `718edc0f61136c2a5833595b7a2c296a0e3d22fe`. Les journaux précédents sont conservés dans
+[Git au SHA ef9844e](https://github.com/r9327/Atlas-Holding/blob/ef9844e12c53608df5983291ed989289a8fabf82/docs/roadmap/AI_READING_P0.md);
+ne pas les réinjecter à chaque reprise. Cartographie et proposition de
+compaction non activée dans [AI_READING_BASELINE.md](AI_READING_BASELINE.md).
+Les critères ci-dessus demeurent inchangés.
 
-Reprise : terminer la matrice des obligations et la preuve de non-perte AIR-001/002/003, raccorder les consommateurs propriétaires sans nouveau routeur runtime (coordination #65), puis C/D selon le dispatch canonique. Ne pas confondre l'inventaire consultatif avec l'autorisation de mutation.
+| ID | État | Preuve / suite |
+|---|---|---|
+| AIR-001 | PARTIAL | Baseline statique et cartographie des plages des trois entrées actives; consommation transitive et télémétrie réelle non qualifiées. |
+| AIR-002 | PARTIAL | Candidat de point d'entrée de 1714 caractères, proposition de déplacement intégral du texte, aucune activation ni retrait des règles. Vérifier politique et consommateurs avant migration. |
+| AIR-003 | PARTIAL | Inventaire exact-SHA, lecture Git groupée, lots explicites, chemins bornés, contrôle racine/objets, repli conservateur. Couverture transitive et route projet cible ouvertes. |
+| AIR-004 | PARTIAL | Bootstrap, mesures Unicode/UTF-8 et seuils 3 000/5 000; distinguer candidat et scénario incluant AGENTS actif. Injection fournisseur, enveloppes, lot/critères et handoff réels NOT_OBSERVED. |
+| AIR-005 | PARTIAL | Reçu de récupération exact, section/plage/digest, vérification recalculée sur entrées épinglées; ni signature, ni grant, ni lecture prouvée. Préflight runtime NOT_RUN, raccord propriétaire obligatoire. |
+| AIR-006 | PARTIAL | Comparaison exact-SHA des blobs, pas de cache ni de transfert de preuve, ancien scope non vérifié. Handoff existant et invalidation projet/autorisation à raccorder. |
+| AIR-007 | PENDING | Recette A/B complète, GPT High/GitHub, local et Windows natif. |
+| AIR-008 | PENDING | Audit intégré et certification finale; réconciliation #65/#63/#69. |
 
-## Reprise suivante — 02/12/2026
+### Vérifications réellement effectuées
 
-- AIR-001 : PARTIAL. Comparaison des blobs de AGENTS.md, AI_ENTRYPOINT.md, ZERO_TRUST_RULES.md, des deux entrées fournisseurs, de tools/ai_policy_check.py et du workflow de certification entre `3ab9ae8d5813a0392161ca985e1cdc84db58fa15` et le candidat code `6d2d570b4302b459bc37724f80d5605b820135c2` : tous identiques. Aucune obligation supprimée de ces sources; la matrice exhaustive de routage transitif reste à établir avant raccourcissement.
-- AIR-002 : PENDING. Ne pas activer une entrée raccourcie avant preuve de couverture et raccord aux consommateurs. Les règles permanentes restent intactes.
-- AIR-003 : PARTIAL. Inventaire consultatif plus efficace : métadonnées Git groupées, taille par blob contrôlée avant lecture, validation du framing, des identités d'objets Git et SHA-256, lecture unique des blobs identiques par lot, maintien de chaque chemin dans le rapport.
-- AIR-004 : PARTIAL. `--bootstrap` rend et mesure le texte d'amorçage consultatif (Unicode/UTF-8, entrée fournisseur déclarée, total des contrats uniques, alerte >5 000 sans troncature); `--include-contracts` restitue le texte exact intégral des contrats sélectionnés. Les injections réelles, les critères de mission, le contexte du projet cible et les enveloppes d'outils ne sont pas mesurés.
-- AIR-005 : PENDING. Le CLI ne délivre aucun grant, PASS ou préflight runtime. Le contrôle par l'exécuteur reste à raccorder.
-- AIR-006 : PARTIAL. `--previous-sha` compare les blobs Git de la sélection actuelle à un précédent commit exact, sans cache parallèle ni lecture du contenu ancien. Aucun réemploi de permission, lecture ou preuve n'est autorisé; l'ancien scope et l'ancien contexte d'autorisation ne sont pas vérifiés. Handoff réel et reprise multi-projets restent ouverts.
-- AIR-007/008 : PENDING. Pas de recette fournisseur, moteur, Windows native ou certification finale.
+- 34 tests ciblés `python -B -m unittest discover -s tests -p test_ai_reading.py -v`
+  réussis sous Linux / Python 3.13.5 dans de vrais dépôts Git fixtures.
+  Objets testés et vérifiés au candidat code : outil
+  `68b64d16ea6cc9bae3778f4242b373d6bf384dbb`,
+  tests `1cd2c53eab219ea514f0a8a1487bc8dbef8bfd80`.
+- Cas nouveaux : lot absent/symlink/glob, provider explicitement ciblé,
+  périmètre groupé/borné, reconstruction exacte des sections, changement
+  de scope/état, reçus falsifiés même rehashés, JSON ambigu, budget réel
+  de l'entrée active, index de sections borné, environnement Git redirigé
+  et racine de worktree incorrecte.
+- Cinq commits de code sur la branche Draft depuis `ef9844e12c53608df5983291ed989289a8fabf82`.
+  Contrôle de diff limité aux deux fichiers Python transférés : aucune
+  erreur d'espaces signalée par git diff --no-index --check. Comparaison
+  des blobs des entrées, du check IA et du workflow : tous inchangés.
+  Revue ciblée du delta, pas de certification de PR.
+- Microbenchmark antérieur conservé au SHA historique : 17 contrats,
+  73→12 commandes Git, médiane 100,2→18,2 ms sur trois essais.
+  Le catalogue et les contrôles ont évolué; ne pas réutiliser ce chiffre
+  comme mesure du candidat actuel ou d'un prompt GPT.
+- Checkout intégral inaccessible (DNS GitHub), politique/architecture
+  globale, intégration moteur, Windows, fournisseurs réels et CI finale
+  NOT_RUN. Aucun gain GPT/tokens revendiqué. La configuration Git locale
+  doit rester contrôlée; cet outil n'est pas une sandbox.
 
-### Preuve ciblée et microbenchmark
+### Reprise prioritaire
 
-Les 20 tests de `tests/test_ai_reading.py` ont réussi sous Linux, Python 3.13.5, sur de vrais dépôts Git fixtures isolés. Les deux fichiers Python testés correspondent exactement aux objets Git du candidat code `6d2d570b4302b459bc37724f80d5605b820135c2` : outil `600bfcc3013bd1c1ca35bb60a236e281a5850e4d`, tests `e91094238e06e611051a3bf653b181b47bb7a05d`. Les cas incluent budget sans troncature, prévisualisation, dérive HEAD, worktree sale, reprise, blobs identiques et corruption simulée du flux Git.
-
-Comparaison avant `cd332ea8bdb9c7731cb7af0f68e1fea7036521e1` / après `6d2d570b4302b459bc37724f80d5605b820135c2`, même fixture Git à 17 contrats, lecture complète, bootstrap et comparaison de reprise; trois essais par variante, ordre alterné :
-
-| Mesure | Avant | Après |
-|---|---:|---:|
-| Commandes Git observées par inventaire | 73 | 12 |
-| Temps local, essais (ms) | 98,7 / 104,1 / 100,2 | 18,0 / 18,9 / 18,2 |
-| Médiane locale (ms) | 100,2 | 18,2 |
-| Documents sélectionnés | 17 | 17 |
-| Caractères du bootstrap fixture | 1102 | 1102 |
-
-Microbenchmark de l'inventaire uniquement, pas du modèle, d'un prompt injecté, d'une mission réelle ou du temps utilisateur. Aucun gain GPT/tokens ni couverture exhaustive ne sont revendiqués. Tests ciblés exacts, revue du diff et comparaison des chemins des PR ouvertes effectuées. Checkout intégral inaccessible (DNS GitHub), politique/architecture globale, tests Windows, vrais fournisseurs et certification finale NOT_RUN.
-
-Prochaine reprise : finir la cartographie obligatoire et stabiliser le raccord des propriétaires de #65 (code_worker, ollama_protocol, profil projet et mission), avant activation du bootstrap compact. Aucun transfert Doctor, aucune nouvelle permission, pas de deuxième moteur ni cache de reprise. Garder Draft.
+Raccorder la couverture de lecture aux propriétaires de #65 inspectés
+au SHA `97b7e67b47f911ef979dc281340117999b3ff20b` sans modifier
+concurremment leur snapshot/worker; réconcilier les branches avant
+activation du point d'entrée compact. Adapter et vérifier le check IA
+existant, puis réception sur les scénarios réels et intégration des
+reçus au circuit existant. Pas de nouveau moteur, permission, cache ou
+workflow. Garder Draft jusqu'au candidat complet.
