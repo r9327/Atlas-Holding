@@ -15,7 +15,7 @@ import tempfile
 from functools import wraps
 
 from .project_profile import (
-    InvalidProjectProfile, ProjectProfile, load_profile,
+    InvalidProjectProfile, ProjectProfile, load_profile, _unique_json_object,
 )
 
 _SCHEMA = "holding-project-registry/v1"
@@ -52,7 +52,7 @@ def _read(folder: Path) -> dict:
     if location.stat().st_size > _MAX_BYTES:
         raise ProjectRegistryError("registry exceeds size limit")
     try:
-        data = json.loads(location.read_text(encoding="utf-8"))
+        data = json.loads(location.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object)
         if (not isinstance(data, dict) or set(data) != {"schema", "selected", "profiles"}
                 or data["schema"] != _SCHEMA or
                 not isinstance(data["profiles"], dict) or
@@ -158,10 +158,27 @@ class ProjectRegistry:
         )
 
     def selected(self) -> ProfileEntry | None:
-        for entry in self.list_entries():
-            if entry.selected:
-                return entry
-        return None
+        data = _read(self.directory)
+        name = data["selected"]
+        if name is None:
+            return None
+        row = data["profiles"][name]
+        return ProfileEntry(ProjectProfile.parse(row["data"]), row["digest"], True)
+
+    def resolve(self, name: str, *, expected_digest: str) -> ProfileEntry:
+        """Resolve an explicit project independently of the UI selection.
+
+        This is a read-only identity lookup, not an execution grant. A caller
+        must still bind the project to its own state and runtime authority.
+        """
+        if not isinstance(name, str) or not isinstance(expected_digest, str):
+            raise ProjectRegistryError("profile identity and digest required")
+        data = _read(self.directory)
+        row = data["profiles"].get(name)
+        if row is None or row["digest"] != expected_digest:
+            raise ProjectRegistryError("profile changed or does not exist")
+        return ProfileEntry(ProjectProfile.parse(row["data"]), row["digest"],
+                            data["selected"] == name)
 
     @_exclusive_registry_write
     def register(self, raw_profile: str, *, expected_digest: str | None = None) -> ProfileEntry:
@@ -173,8 +190,15 @@ class ProjectRegistry:
             raise ProjectRegistryError("profile update requires its current digest")
         if old is None and expected_digest is not None:
             raise ProjectRegistryError("cannot replace a missing profile")
+        if old is not None:
+            previous = ProjectProfile.parse(old["data"])
+            if previous.kind != profile.kind or previous.repository != profile.repository:
+                raise ProjectRegistryError("project target change requires a new identity")
         for key, entry in entries.items():
-            if key != profile.name and entry["data"]["checkout_dir"].casefold() == profile.checkout_dir.casefold():
+            if key == profile.name:
+                continue
+            existing = ProjectProfile.parse(entry["data"])
+            if existing.checkout_dir.casefold() == profile.checkout_dir.casefold():
                 raise ProjectRegistryError("checkout directory already assigned to another project")
         if old is None and len(entries) >= _MAX_PROFILES:
             raise ProjectRegistryError("maximum profile count reached")

@@ -63,6 +63,8 @@ def bind_selected_project_plan(
         raise ProjectPlanBindingError("no project explicitly selected")
     if entry.digest != expected_profile_digest:
         raise ProjectPlanBindingError("selected project changed after approval")
+    if entry.profile.repository is None or entry.profile.branch is None:
+        raise ProjectPlanBindingError("local project has no Git roadmap capability")
     try:
         plan: RoadmapPlan = validate_roadmap_plan(
             raw,

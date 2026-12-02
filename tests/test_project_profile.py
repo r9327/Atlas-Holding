@@ -65,6 +65,31 @@ class ProjectProfileTests(unittest.TestCase):
         profile = ProjectProfile.parse({**BASE, "commands": {"build": ["this-does-not-exist", "--flag"]}})
         self.assertEqual(dict(profile.commands)["build"][0], "this-does-not-exist")
 
+    def test_local_profile_roundtrip_without_git_authority(self):
+        raw = {"schema": "project-profile/v2", "kind": "local",
+               "name": "research-lab", "workspace_dir": "lab-data"}
+        profile = load_profile(json.dumps(raw))
+        self.assertEqual(profile.kind, "local")
+        self.assertIsNone(profile.repository)
+        self.assertIsNone(profile.branch)
+        self.assertEqual(profile.commands, ())
+        self.assertEqual(profile.adapters, ())
+        self.assertEqual(profile.canonical_dict(), raw)
+        self.assertEqual(profile.digest, ProjectProfile.parse(raw).digest)
+        for changes in ({"repository": "example/fake"}, {"commands": {}},
+                        {"workspace_dir": "../other"}, {"workspace_dir": "nul"},
+                        {"kind": "git"}, {"adapters": []}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(InvalidProjectProfile):
+                    ProjectProfile.parse({**raw, **changes})
+
+    def test_duplicate_json_keys_and_utf8_budget_are_rejected(self):
+        with self.assertRaisesRegex(InvalidProjectProfile, "duplicate"):
+            load_profile(json.dumps(BASE).replace('"name":', '"name": "other", "name":', 1))
+        oversized = dict(BASE, commands={"test": ["é" * 4096] * 16})
+        with self.assertRaisesRegex(InvalidProjectProfile, "not bounded"):
+            load_profile(json.dumps(oversized, ensure_ascii=False))
+
 
 if __name__ == "__main__":
     unittest.main()

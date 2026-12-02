@@ -192,6 +192,15 @@ class SelectedProjectPlanTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stderr)["status"], "BLOCKED")
         self.assertFalse((self.root / "config" / "missions.db").exists())
 
+    def test_selected_local_profile_cannot_import_git_plan(self):
+        entry = self.registry.register(json.dumps({
+            "schema": "project-profile/v2", "kind": "local",
+            "name": "lab-project", "workspace_dir": "lab-data",
+        }))
+        self.registry.select("lab-project", expected_digest=entry.digest)
+        with self.assertRaisesRegex(ProjectPlanBindingError, "no Git roadmap capability"):
+            self.bind(expected_profile_digest=entry.digest)
+
 
 if __name__ == "__main__":
     unittest.main()

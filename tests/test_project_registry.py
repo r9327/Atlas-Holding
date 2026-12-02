@@ -139,6 +139,42 @@ class ProjectRegistryTests(unittest.TestCase):
         self.assertIsInstance(profile.profile, ProjectProfile)
         self.assertFalse((self.root / ".git").exists())
 
+    def test_explicit_identity_is_independent_of_global_selection(self):
+        atlas = self.register(ATLAS)
+        second = self.register(dict(ATLAS, name="atlas-other",
+                                    branch="feat/other", checkout_dir="other-worktree"))
+        local = self.register({"schema": "project-profile/v2", "kind": "local",
+                               "name": "lab-project", "workspace_dir": "lab-data"})
+        self.registry.select("dofus-atlas", expected_digest=atlas.digest)
+        reopened = ProjectRegistry(self.root)
+        self.assertEqual(reopened.resolve("atlas-other", expected_digest=second.digest), second)
+        self.assertEqual(reopened.resolve("lab-project", expected_digest=local.digest), local)
+        self.assertEqual(reopened.selected().digest, atlas.digest)
+        with self.assertRaises(ProjectRegistryError):
+            reopened.resolve("lab-project", expected_digest=atlas.digest)
+        updated = self.registry.register(json.dumps(dict(ATLAS, branch="feat/new")),
+                                         expected_digest=atlas.digest)
+        with self.assertRaises(ProjectRegistryError):
+            reopened.resolve("dofus-atlas", expected_digest=atlas.digest)
+        self.assertEqual(reopened.resolve("dofus-atlas", expected_digest=updated.digest).profile.branch,
+                         "feat/new")
+
+    def test_local_workspace_cannot_overlap_git_checkout_or_change_target(self):
+        old = self.register(ATLAS)
+        raw = {"schema": "project-profile/v2", "kind": "local", "name": "lab-project",
+               "workspace_dir": ATLAS["checkout_dir"]}
+        with self.assertRaisesRegex(ProjectRegistryError, "already assigned"):
+            self.register(raw)
+        raw["workspace_dir"] = "lab-data"
+        local = self.register(raw)
+        with self.assertRaisesRegex(ProjectRegistryError, "new identity"):
+            self.registry.register(json.dumps(dict(ATLAS, repository="example/other")),
+                                   expected_digest=old.digest)
+        with self.assertRaisesRegex(ProjectRegistryError, "new identity"):
+            self.registry.register(json.dumps(dict(PYTHON, name=raw["name"])),
+                                   expected_digest=local.digest)
+        self.assertEqual(len(self.registry.list_entries()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

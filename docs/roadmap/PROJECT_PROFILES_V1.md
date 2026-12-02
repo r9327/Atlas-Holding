@@ -11,6 +11,22 @@ Une seule Holding, plusieurs dépôts cibles. **Ne pas forker l'orchestrateur po
 - Autorisations Git bornées par dépôt/branche/worktree ; interdiction d'éditer `main`, rollback par candidat, quotas indépendants et identités Git contrôlées.
 - Import/export JSON canonique, migrations versionnées et validation stricte des commandes, chemins et variables ; jamais de commande arbitraire issue du Web.
 
+## HUB-01 — première extension d'identité
+
+Le registre existant conserve son format `holding-project-registry/v1` et les
+profils Git `project-profile/v1` gardent leur JSON canonique et leur digest.
+Un projet local sans Git peut être enregistré avec
+`{"schema":"project-profile/v2","kind":"local","name":"research-lab","workspace_dir":"lab-data"}`.
+Il ne possède ni dépôt fictif, ni branche, ni commandes, ni adaptateurs Git.
+La sélection reste un état de présentation, pas un droit d'exécution.
+`ProjectRegistry.resolve(name, expected_digest=...)` permet de résoudre une
+identité explicite sans changer la sélection globale. Le registre refuse les
+cibles remplacées sous la même identité et les collisions de noms d'espace
+avec un checkout. Un changement de cible doit créer une nouvelle identité ;
+aucune migration ou suppression implicite n'est effectuée. Le binding Git
+refuse explicitement un projet local. Le catalogue ne constitue pas encore
+une isolation physique SQLite ni un service d'exécution hors Git.
+
 ## Tests
 - Profil valide Atlas ; profil simple Python fictif indépendant avec tests/build ; profil malformé refusé.
 - Deux projets concurrents : isolation de la mémoire, du cache, du travail Git et des décisions.
