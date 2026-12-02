@@ -25,3 +25,16 @@ ne sont pas celles du prompt réellement transmis. Cette commande ne couvre
 pas la mission sur un dépôt cible et ne délivre aucun grant, PASS ou préflight
 runtime. Les contrats spécialisés supplémentaires et la résolution sûre des
 globs restent à qualifier avant compaction des entrées obligatoires.
+
+### Prévisualisation du bootstrap (AIR-004 partiel)
+
+Ajouter `--bootstrap` pour produire le texte d'amorçage consultatif et ses
+mesures Unicode/UTF-8. Ajouter `--include-contracts` pour obtenir les textes
+intégraux sélectionnés, au même SHA et sans nouvelle lecture des blobs.
+Le rapport distingue le texte rendu, l'entrée fournisseur déclarée et le
+volume des contrats uniques. L'injection réelle et la couverture exhaustive
+restent non vérifiées. Cible 3 000 caractères, alerte au-delà de 5 000 pour
+l'amorçage prévisualisé avec l'entrée déclarée; aucun texte n'est tronqué.
+Les métriques n'incluent pas les enveloppes d'outils, le lot réel, le handoff
+ou les instructions effectivement injectées par un fournisseur. Le CLI
+ne doit pas être utilisé pour remplacer la lecture intégrale avant édition.

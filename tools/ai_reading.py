@@ -117,8 +117,63 @@ def _path_scope(root: Path, sha: str, path: str,
     return None
 
 
+def _bootstrap(report: dict, documents: list[Document]) -> dict:
+    """Render a staged reading request, not the complete initial provider prompt."""
+    scope = {
+        "task": report["task"], "paths": report["requested_paths"],
+        "provider": report["provider"], "risk": report["advisory_risk"],
+    }
+    text = (
+        "Atlas Holding contribution — lecture préparatoire uniquement.\n"
+        "Lire intégralement AGENTS.md, AI_ENTRYPOINT.md, ZERO_TRUST_RULES.md "
+        "et les contrats applicables avant toute mutation. Cette liste "
+        "n'est ni exhaustive par construction, ni une permission, ni une preuve. "
+        "Élargir la lecture si nécessaire; les missions sur un autre projet "
+        "gardent leurs règles propres.\n"
+        f"Commit de référence: {report['commit']}\n"
+        "Périmètre (données): " + json.dumps(scope, ensure_ascii=True) + "\n"
+        "Contrats sélectionnés (empreintes dans l'inventaire):\n"
+        + "".join("- " + doc.path + "\n" for doc in documents)
+    )
+    if not all(report[key] for key in (
+        "head_matches", "worktree_clean", "scope_resolved",
+    )):
+        text += "État non résolu ou divergent: lecture seule, diagnostic requis.\n"
+    provider_path = PROVIDERS.get(report["provider"])
+    provider_doc = next((doc for doc in documents if doc.path == provider_path), None)
+    provider_chars = provider_doc.characters if provider_doc else 0
+    provider_bytes = provider_doc.utf8_bytes if provider_doc else 0
+    chars = len(text)
+    size = len(text.encode("utf-8"))
+    # Count the declared provider entry once in the initial preview, and
+    # once in the selected document set. Never infer actual injection.
+    initial = chars + provider_chars
+    budget = "ALERT" if initial > 5000 else "ABOVE_TARGET" if initial > 3000 else "WITHIN_TARGET"
+    return {
+        "text": text,
+        "preview_characters": chars,
+        "preview_utf8_bytes": size,
+        "declared_provider_entry_characters": provider_chars,
+        "declared_provider_entry_utf8_bytes": provider_bytes,
+        "initial_preview_with_declared_entry_characters": initial,
+        "initial_preview_with_declared_entry_utf8_bytes": size + provider_bytes,
+        "preview_plus_unique_contracts_characters": chars + report["selected_document_characters"],
+        "preview_plus_unique_contracts_utf8_bytes": size + report["selected_document_utf8_bytes"],
+        "budget": budget,
+        "budget_reason": (
+            "Full scope and contract references preserved; no automatic truncation."
+            if budget != "WITHIN_TARGET" else None
+        ),
+        "measurement_kind": "RENDERED_PREVIEW_NOT_OBSERVED_PROVIDER_PROMPT",
+        "provider_injection": "NOT_OBSERVED",
+        "contract_coverage": "NOT_VERIFIED",
+        "mutation_authorized": False,
+    }
+
+
 def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
-              provider: str = "none") -> dict:
+              provider: str = "none", *, bootstrap: bool = False,
+              include_contracts: bool = False) -> dict:
     """Inventory a Holding contribution at an exact commit, not a target mission.
 
     Retrieval proves neither reading by an agent nor permission to mutate.
@@ -155,14 +210,15 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     unresolved = not paths or bool(unresolved_paths)
     if unresolved or risk in {"HIGH", "CRITICAL"}:
         selected.extend(SPECIALIZED)
-    documents = [
-        profile_doc if path == PROFILE else _document(root, sha, path)[0]
+    retrieved = [
+        (profile_doc, profile_text) if path == PROFILE else _document(root, sha, path)
         for path in dict.fromkeys(selected)
     ]
+    documents = [doc for doc, _ in retrieved]
     total = sum(doc.characters for doc in documents)
     clean = not _git(root, "status", "--porcelain", "--untracked-files=normal")
     current = _git(root, "rev-parse", "--verify", "HEAD").strip() == sha.encode()
-    return {
+    report = {
         "commit": sha, "task": task, "advisory_risk": risk, "provider": provider,
         "head_matches": current, "worktree_clean": clean,
         "scope_resolved": not unresolved,
@@ -174,6 +230,11 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
         "mutation_authorized": False, "runtime_preflight": "NOT_RUN",
         "provider_tokens": None,
     }
+    if bootstrap:
+        report["bootstrap"] = _bootstrap(report, documents)
+    if include_contracts:
+        report["contract_texts"] = {doc.path: content for doc, content in retrieved}
+    return report
 
 
 def main() -> int:
@@ -182,9 +243,14 @@ def main() -> int:
     parser.add_argument("--task", required=True)
     parser.add_argument("--path", action="append", default=[])
     parser.add_argument("--provider", choices=("none", *PROVIDERS), default="none")
+    parser.add_argument("--bootstrap", action="store_true",
+                        help="Render and measure a staged reading preview")
+    parser.add_argument("--include-contracts", action="store_true",
+                        help="Return complete selected contract text from the same commit")
     args = parser.parse_args()
     try:
-        report = inventory(ROOT, args.sha, args.task, tuple(args.path), args.provider)
+        report = inventory(ROOT, args.sha, args.task, tuple(args.path), args.provider,
+                           bootstrap=args.bootstrap, include_contracts=args.include_contracts)
     except ReadingError as exc:
         parser.exit(2, f"BLOCKED: {exc}\n")
     print(json.dumps(report, ensure_ascii=False, indent=2))

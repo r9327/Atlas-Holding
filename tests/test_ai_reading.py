@@ -145,6 +145,63 @@ class ReadingInventoryTests(unittest.TestCase):
         with self.assertRaises(ReadingError):
             inventory(self.root, missing, "localized_fix", ("holding/engine.py",))
 
+    def test_bootstrap_full_contracts_and_measurements(self):
+        result = inventory(self.root, self.sha, "localized_fix",
+                           ("holding/engine.py",), "claude",
+                           bootstrap=True, include_contracts=True)
+        preview = result["bootstrap"]
+        self.assertIn(self.sha, preview["text"])
+        self.assertEqual(preview["preview_characters"], len(preview["text"]))
+        self.assertEqual(preview["preview_utf8_bytes"], len(preview["text"].encode("utf-8")))
+        self.assertEqual(preview["declared_provider_entry_characters"], 6)
+        self.assertEqual(preview["initial_preview_with_declared_entry_characters"],
+                         len(preview["text"]) + 6)
+        self.assertEqual(preview["preview_plus_unique_contracts_characters"],
+                         len(preview["text"]) + result["selected_document_characters"])
+        self.assertEqual(preview["provider_injection"], "NOT_OBSERVED")
+        self.assertEqual(preview["contract_coverage"], "NOT_VERIFIED")
+        self.assertFalse(preview["mutation_authorized"])
+        self.assertEqual(set(result["contract_texts"]),
+                         {doc["path"] for doc in result["documents"]})
+        for doc in result["documents"]:
+            content = result["contract_texts"][doc["path"]]
+            self.assertEqual(hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                             doc["sha256"])
+            self.assertIn(doc["path"], preview["text"])
+        self.assertEqual(result["contract_texts"]["AGENTS.md"], "règle\n")
+
+    def test_bootstrap_budget_does_not_truncate_scope_or_rules(self):
+        # Unresolved long paths are data, not a way to narrow authority.
+        for count, expected in ((3500, "ABOVE_TARGET"), (6000, "ALERT")):
+            with self.subTest(count=count):
+                path = "unknown/" + "x" * count
+                result = inventory(self.root, self.sha, "read_only", (path,),
+                                   bootstrap=True, include_contracts=True)
+                preview = result["bootstrap"]
+                self.assertEqual(preview["budget"], expected)
+                self.assertTrue(preview["budget_reason"])
+                self.assertIn(path, preview["text"])
+                self.assertIn("lecture seule", preview["text"])
+                self.assertFalse(result["scope_resolved"])
+                self.assertTrue(set(SPECIALIZED) <= result["contract_texts"].keys())
+
+    def test_bootstrap_flags_dirty_or_stale_snapshot(self):
+        self.write("AGENTS.md", "modified")
+        dirty = inventory(self.root, self.sha, "read_only", ("AGENTS.md",),
+                          bootstrap=True, include_contracts=True)
+        self.assertIn("diagnostic requis", dirty["bootstrap"]["text"])
+        self.assertEqual(dirty["contract_texts"]["AGENTS.md"], "règle\n")
+        self.commit()
+        stale = inventory(self.root, self.sha, "read_only", ("AGENTS.md",),
+                          bootstrap=True)
+        self.assertFalse(stale["head_matches"])
+        self.assertIn("diagnostic requis", stale["bootstrap"]["text"])
+
+    def test_default_does_not_export_text_or_preview(self):
+        result = inventory(self.root, self.sha, "read_only", ("AGENTS.md",))
+        self.assertNotIn("contract_texts", result)
+        self.assertNotIn("bootstrap", result)
+
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):
             with self.subTest(sha=sha, task=task), self.assertRaises(ReadingError):
