@@ -114,10 +114,12 @@ def output_folder(scope: ProjectScope, mission_id: str) -> Path:
 
 
 def verify_document_result(scope: ProjectScope, raw_spec: str,
-                           result: LocalServiceResult, *, should_stop=None) -> str:
+                           result: LocalServiceResult, *, should_stop=None,
+                           check_sources: bool = False) -> str:
     """Verify exact exported bytes and pinned provenance without inventing Git proof."""
     from .project_registry import _safe_existing
     from .document_intake import MAX_DOCUMENT_BYTES
+    from .document_folder import render_exchange, DocumentFolderError
     parameters = document_spec(raw_spec, result.mission_id)
     folder = output_folder(scope, result.mission_id)
     if not _safe_existing(folder, directory=True):
@@ -127,6 +129,8 @@ def verify_document_result(scope: ProjectScope, raw_spec: str,
     exports = dict(result.exports)
     if len(exports) != len(result.exports) or set(exports) != set(parameters["sources"]):
         raise LocalServiceError("Incomplete or duplicate document outputs")
+    total = 0
+    source_total = 0
     for name, expected in sorted(exports.items()):
         if should_stop is not None and should_stop():
             raise LocalServiceError("Local service settlement interrupted")
@@ -135,8 +139,10 @@ def verify_document_result(scope: ProjectScope, raw_spec: str,
             raise LocalServiceError("Missing or oversized document export")
         with path.open("rb") as stream:
             raw = stream.read(MAX_DOCUMENT_BYTES + 1)
-        if len(raw) > MAX_DOCUMENT_BYTES or hashlib.sha256(raw).hexdigest() != expected:
-            raise LocalServiceError("Export digest differs")
+        total += len(raw)
+        if (len(raw) > MAX_DOCUMENT_BYTES or total > 512 * 1024 * 1024
+                or hashlib.sha256(raw).hexdigest() != expected):
+            raise LocalServiceError("Export digest differs or byte budget exceeded")
         try:
             batch = json.loads(raw, object_pairs_hook=_unique_pairs)
         except (ValueError, RecursionError) as exc:
@@ -146,10 +152,30 @@ def verify_document_result(scope: ProjectScope, raw_spec: str,
                 or batch.get("source_sha256") != parameters["sources"][name]
                 or not isinstance(batch.get("records"), list)):
             raise LocalServiceError("Export provenance differs from pinned input")
-        for record in batch["records"]:
-            if (not isinstance(record, dict) or set(record) != {"id", "sha256", "payload"}
-                    or record["sha256"] != digest_text(canonical(record["payload"]))):
-                raise LocalServiceError("Export record digest differs")
+        if check_sources:
+            source = scope.workspace / name
+            if not _safe_existing(source) or source.stat().st_size > MAX_DOCUMENT_BYTES:
+                raise LocalServiceError("Missing or unsafe pinned source")
+            with source.open("rb") as stream:
+                source_bytes = stream.read(MAX_DOCUMENT_BYTES + 1)
+            source_total += len(source_bytes)
+            if (len(source_bytes) > MAX_DOCUMENT_BYTES or source_total > 256 * 1024 * 1024
+                    or hashlib.sha256(source_bytes).hexdigest() != parameters["sources"][name]):
+                raise LocalServiceError("Pinned source changed before settlement")
+            try:
+                fresh = render_exchange(name, source_bytes, id_field=parameters["id_field"],
+                                        collected_at=batch.get("collected_at"))
+            except DocumentFolderError as exc:
+                raise LocalServiceError("Cannot independently reproduce export") from exc
+            if raw != fresh:
+                raise LocalServiceError("Export does not match deterministic pinned source")
+        else:
+            # At audit time the exact receipt already binds the independently
+            # reproduced output. No source file or repeat parsing is necessary.
+            for record in batch["records"]:
+                if (not isinstance(record, dict) or set(record) != {"id", "sha256", "payload"}
+                        or record["sha256"] != digest_text(canonical(record["payload"]))):
+                    raise LocalServiceError("Export record digest differs")
     return canonical({"schema": "local-service-receipt/v1", "project_digest": scope.digest,
                       "mission_id": result.mission_id, "spec_sha256": result.spec_sha256,
                       "operation": "document_import", "exports": exports})
@@ -204,7 +230,7 @@ class LocalDocumentWorker:
                 _safe_existing(folder, directory=True)
                 # Revalidate direct prerequisite artifacts before relying on them.
                 for dep in mission.dependencies:
-                    self.store.local_service_receipt(dep)
+                    self.store.verify_local_prerequisite(dep)
                 report = import_document_folder(scope.workspace, folder, id_field=params["id_field"],
                                                 expected_sources=params["sources"], should_stop=stop)
                 if stop():

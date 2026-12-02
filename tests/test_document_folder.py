@@ -231,6 +231,167 @@ class ScopedDocumentTests(unittest.TestCase):
             report = control.import_project_documents()
             self.assertEqual((report.created, report.reused), (1, 1))
 
+class LocalServiceMissionTests(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.registry = ProjectRegistry(self.root / "registry")
+        self.entry = self.registry.register(json.dumps({
+            "schema": "project-profile/v2", "kind": "local",
+            "name": "local-lab", "workspace_dir": "lab-data"}))
+        self.scope = self.registry.open_scope("local-lab", expected_digest=self.entry.digest)
+        self.sources = {}
+        for name, value in (("one.json", '[{"id":1,"value":"alpha"}]'),
+                            ("two.json", '[{"id":2,"value":"beta"}]')):
+            raw = value.encode()
+            (self.scope.workspace / name).write_bytes(raw)
+            self.sources[name] = hashlib.sha256(raw).hexdigest()
+
+    def control(self):
+        return ControlPlane.for_project(self.registry, "local-lab", expected_digest=self.entry.digest)
+
+    def plan(self, *, sources=None):
+        from holding.local_service import DOCUMENT_ACCEPTANCE
+        def job(name, files, deps=()):
+            return {"id": name, "operation": "document_import",
+                    "acceptance": [DOCUMENT_ACCEPTANCE], "depends_on": list(deps),
+                    "parameters": {"id_field": "id", "sources": files}}
+        return json.dumps({"schema": "local-service-roadmap/v1",
+                           "project_digest": self.entry.digest,
+                           "missions": [job("first", sources or {"one.json": self.sources["one.json"]}),
+                                        job("second", {"two.json": self.sources["two.json"]}, ["first"])]})
+
+    def service(self):
+        from holding.service import HoldingService, ServiceSettings
+        return HoldingService.from_local_services(
+            ServiceSettings(self.scope.database, project_scope=self.scope))
+
+    def authorize(self):
+        import time
+        with self.control() as control:
+            control.store.grant_local_service(frozenset({"document_import"}),
+                                              expires_epoch=int(time.time()) + 600)
+
+    def test_autonomous_dag_grant_and_verified_receipts(self):
+        with self.control() as control:
+            result = control.import_roadmap(self.plan(), source="test")
+            self.assertEqual(result.added, ("first", "second"))
+            self.assertEqual(control.store._grants(), ())
+            self.assertEqual(control.import_roadmap(self.plan(), source="test").preserved,
+                             ("first", "second"))
+        with self.service() as service:
+            service.start()
+            self.assertEqual(service.engine.tick().action, "REQUIRES_DECISION")
+            self.assertEqual(list(self.scope.artifacts.iterdir()), [])
+            self.authorize()
+            self.assertEqual(service.engine.tick().action, "DONE")
+            self.assertEqual(service.engine.tick().action, "DONE")
+            self.assertEqual(service.engine.tick().action, "COMPLETE")
+            for name in ("first", "second"):
+                receipt = service.engine.store.local_service_receipt(name)
+                self.assertEqual(receipt["project_digest"], self.entry.digest)
+                self.assertEqual(len(receipt["receipt_sha256"]), 64)
+                self.assertEqual(service.engine.store.mission(name).state, "DONE")
+        with self.service() as service:
+            service.start()
+            self.assertEqual(service.engine.tick().action, "COMPLETE")
+
+    def test_changed_source_blocks_without_fake_success(self):
+        with self.control() as control:
+            control.import_roadmap(self.plan(), source="test")
+        self.authorize()
+        (self.scope.workspace / "one.json").write_text('[{"id":999}]')
+        with self.service() as service:
+            service.start()
+            self.assertEqual(service.engine.tick().action, "BLOCKED")
+            self.assertEqual(service.engine.store.mission("first").state, "BLOCKED")
+            self.assertEqual(service.engine.store.mission("second").state, "READY")
+            with self.assertRaises(StoreError):
+                service.engine.store.local_service_receipt("first")
+
+    def test_crash_replay_uses_existing_export(self):
+        with self.control() as control:
+            control.import_roadmap(self.plan(), source="test")
+        self.authorize()
+        with self.service() as service:
+            service.start()
+            self.assertEqual(service.engine.store.claim_next(
+                online=False, lease_owner=service.engine.lease.owner).mission_id, "first")
+            import_document_folder(self.scope.workspace, self.scope.artifacts / "m-first",
+                                   expected_sources={"one.json": self.sources["one.json"]})
+            path = self.scope.artifacts / "m-first" / "one.json.batch.json"
+            original = path.read_bytes()
+        with self.service() as service:
+            self.assertEqual(service.start(), ("first",))
+            self.assertEqual(service.engine.tick().action, "DONE")
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_tampered_dependency_blocks_dependent_mission(self):
+        with self.control() as control:
+            control.import_roadmap(self.plan(), source="test")
+        self.authorize()
+        with self.service() as service:
+            service.start()
+            self.assertEqual(service.engine.tick().action, "DONE")
+            path = self.scope.artifacts / "m-first" / "one.json.batch.json"
+            path.write_bytes(b"tampered")
+            self.assertEqual(service.engine.tick().action, "BLOCKED")
+            self.assertEqual(service.engine.store.mission("second").state, "BLOCKED")
+
+    def test_unsafe_roadmap_and_cross_project_grants_refused(self):
+        with self.control() as control:
+            with self.assertRaises(StoreError):
+                control.import_roadmap(self.plan(sources={"../one.json": "a" * 64}), source="test")
+            foreign = json.loads(self.plan())
+            foreign["project_digest"] = "0" * 64
+            with self.assertRaises(StoreError):
+                control.import_roadmap(json.dumps(foreign), source="test")
+            with self.assertRaises(StoreError):
+                control.store.grant_local_service(frozenset({"code"}), expires_epoch=1000)
+            self.assertEqual(control.store.missions(), ())
+            self.assertEqual(control.store._grants(), ())
+
+    def test_forged_export_with_valid_hash_is_not_completion(self):
+        from holding.local_service import LocalServiceResult, digest_text, LocalServiceError
+        import hashlib
+        with self.control() as control:
+            control.import_roadmap(self.plan(), source="test")
+        self.authorize()
+        with self.service() as service:
+            service.start()
+            store = service.engine.store
+            owner = service.engine.lease.owner
+            store.claim_next(online=False, lease_owner=owner)
+            folder = self.scope.artifacts / "m-first"
+            folder.mkdir()
+            path = folder / "one.json.batch.json"
+            fake = json.dumps({"schema": "documentalist-batch/v1", "source": "local:one.json",
+                "source_sha256": self.sources["one.json"], "collected_at": STAMP1, "records": []}).encode()
+            path.write_bytes(fake)
+            result = LocalServiceResult("first", digest_text(store.local_service_spec("first")),
+                                        (("one.json", hashlib.sha256(fake).hexdigest()),))
+            with self.assertRaisesRegex(LocalServiceError, "deterministic pinned source"):
+                store.complete_local_service(result, lease_owner=owner)
+            self.assertEqual(store.mission("first").state, "RUNNING")
+
+    def test_pause_and_revoke_do_not_start_documents(self):
+        with self.control() as control:
+            control.import_roadmap(self.plan(), source="test")
+            control.pause()
+        self.authorize()
+        with self.service() as service:
+            service.start()
+            self.assertEqual(service.engine.tick().action, "WAIT")
+            self.assertEqual(list(self.scope.artifacts.iterdir()), [])
+            with self.control() as control:
+                control.resume()
+                control.store.grant_local_service(frozenset({"document_import"}),
+                                                  expires_epoch=0, enabled=False)
+            self.assertEqual(service.engine.tick().action, "REQUIRES_DECISION")
+            self.assertEqual(list(self.scope.artifacts.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

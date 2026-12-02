@@ -37,6 +37,27 @@ def main(argv: list[str] | None = None) -> int:
     documents.add_argument("--id-field", default="id")
     documents.add_argument("--max-files", type=int)
     documents.add_argument("--max-bytes", type=int)
+    local_plan = actions.add_parser("import-local-roadmap")
+    local_plan.add_argument("name")
+    local_plan.add_argument("--expected-digest", required=True)
+    local_plan.add_argument("file", type=Path)
+    local_grant = actions.add_parser("authorize-local-documents")
+    local_grant.add_argument("name")
+    local_grant.add_argument("--expected-digest", required=True)
+    local_grant.add_argument("--expires-epoch", type=int, required=True)
+    local_grant.add_argument("--revoke", action="store_true")
+    local_run = actions.add_parser("run-local")
+    local_run.add_argument("name")
+    local_run.add_argument("--expected-digest", required=True)
+    local_run.add_argument("--once", action="store_true")
+    receipt = actions.add_parser("local-receipt")
+    receipt.add_argument("name")
+    receipt.add_argument("--expected-digest", required=True)
+    receipt.add_argument("mission_id")
+    local_control = actions.add_parser("control-local")
+    local_control.add_argument("name")
+    local_control.add_argument("--expected-digest", required=True)
+    local_control.add_argument("command", choices=("status", "pause", "resume", "stop", "clear-stop"))
     backup = actions.add_parser("snapshot-legacy", help="backup a stopped legacy database")
     backup.add_argument("name")
     backup.add_argument("--expected-digest", required=True)
@@ -108,6 +129,47 @@ def main(argv: list[str] | None = None) -> int:
                 raise ProjectRegistryError(str(exc)) from exc
             out = {"status": "EXPORTED", "project": args.name, "profile_digest": args.expected_digest,
                    "mission_certified": False, **asdict(result)}
+        elif args.action in {"import-local-roadmap", "authorize-local-documents", "local-receipt", "run-local", "control-local"}:
+            from dataclasses import asdict
+            from .control import ControlPlane
+            from .state_store import StoreError
+            from .service import HoldingService, ServiceSettings, termination_signals
+            from .local_service import LocalServiceError
+            try:
+                scope = registry.existing_scope(args.name, expected_digest=args.expected_digest)
+                if scope.profile.kind != "local":
+                    raise StoreError("Explicit local project required")
+                if args.action == "run-local":
+                    settings = ServiceSettings(scope.database, project_scope=scope)
+                    with HoldingService.from_local_services(settings) as service, termination_signals(service):
+                        service.start()
+                        outcome = service.run(max_ticks=1 if args.once else None)
+                        out = asdict(outcome)
+                else:
+                    with ControlPlane.for_project(registry, args.name, expected_digest=args.expected_digest) as control:
+                        if args.action == "import-local-roadmap":
+                            if args.file.is_symlink() or not args.file.is_file():
+                                raise StoreError("Existing regular roadmap file required")
+                            with args.file.open("rb") as stream:
+                                raw = stream.read(MAX_ROADMAP_BYTES + 1)
+                            if len(raw) > MAX_ROADMAP_BYTES:
+                                raise StoreError("Roadmap exceeds intake limit")
+                            out = asdict(control.import_roadmap(raw.decode("utf-8"), source="operator:local-roadmap"))
+                        elif args.action == "authorize-local-documents":
+                            control.store.grant_local_service(frozenset({"document_import"}),
+                                expires_epoch=args.expires_epoch, enabled=not args.revoke)
+                            out = {"status": "REVOKED" if args.revoke else "AUTHORIZED",
+                                   "project_digest": scope.digest}
+                        elif args.action == "control-local":
+                            if args.command != "status":
+                                actions = {"pause": control.pause, "resume": control.resume,
+                                           "stop": control.request_stop, "clear-stop": control.clear_stop_for_restart}
+                                actions[args.command]()
+                            out = asdict(control.snapshot())
+                        else:
+                            out = control.store.local_service_receipt(args.mission_id)
+            except (StoreError, LocalServiceError) as exc:
+                raise ProjectRegistryError(str(exc)) from exc
         elif args.action == "snapshot-legacy":
             from .migrations import snapshot_stopped_project
             from .state_store import StoreError

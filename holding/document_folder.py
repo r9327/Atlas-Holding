@@ -100,6 +100,20 @@ def _matched_digest(path: Path, fresh: bytes) -> str | None:
     return hashlib.sha256(raw).hexdigest() if old == new else None
 
 
+def render_exchange(name: str, raw: bytes, *, id_field: str, collected_at: str) -> bytes:
+    """Canonical conversion shared by execution and independent artifact settlement."""
+    ext = Path(name).suffix.lower()
+    if ext not in _FORMATS:
+        raise DocumentFolderError("Unsupported document format")
+    options = {"table_index": 0} if ext in (".md", ".markdown", ".html", ".htm") else {}
+    try:
+        batch = _FORMATS[ext](raw, source="local:" + name, collected_at=collected_at,
+                              id_field=id_field, **options)
+        return export_document_batch(batch)
+    except DocumentIntakeError as exc:
+        raise DocumentFolderError("invalid source: " + name) from exc
+
+
 def import_document_folder(
     input_dir: Path,
     output_dir: Path,
@@ -205,21 +219,13 @@ def import_document_folder(
             raise DocumentFolderError("source exceeds batch byte budget")
         if expected_sources is not None and hashlib.sha256(raw).hexdigest() != expected_sources[source.name]:
             raise DocumentFolderError("Pinned source digest differs: " + source.name)
-        ext = source.suffix.lower()
-        importer = _FORMATS[ext]
-        kw = {"table_index": 0} if ext in (".md", ".markdown", ".html", ".htm") else {}
-        try:
-            batch = importer(
-                raw, source="local:" + source.name, collected_at=now,
-                id_field=id_field, **kw,
-            )
-            wire = export_document_batch(batch)
-        except DocumentIntakeError as exc:
-            raise DocumentFolderError("invalid source: " + source.name) from exc
+        wire = render_exchange(source.name, raw, id_field=id_field, collected_at=now)
         check_stop()
         target = output_dir / (source.name + ".batch.json")
         input_bytes += len(raw)
         output_bytes += len(wire)
+        if expected_sources is not None and output_bytes > 512 * 1024 * 1024:
+            raise DocumentFolderError("Local service export byte budget exceeded")
         if target.exists() or target.is_symlink():
             digest = _matched_digest(target, wire)
             if digest is None:

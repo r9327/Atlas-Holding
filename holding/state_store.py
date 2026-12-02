@@ -536,7 +536,8 @@ class StateStore:
         scope = self.project_scope
         raw = self.local_service_spec(result.mission_id)
         receipt = verify_document_result(
-            scope, raw, result, should_stop=lambda: not self.local_service_authorized(
+            scope, raw, result, check_sources=True,
+            should_stop=lambda: not self.local_service_authorized(
                 result.mission_id, lease_owner=lease_owner))
         digest = digest_text(receipt)
         with self._transaction():
@@ -552,6 +553,13 @@ class StateStore:
             self.db.execute(
                 "UPDATE missions SET candidate_sha=?,evidence_sha=?,failures_without_progress=0 WHERE id=?",
                 (digest, digest, result.mission_id))
+
+    def verify_local_prerequisite(self, mission_id: str) -> None:
+        from .local_service import LocalServiceError
+        try:
+            self.local_service_receipt(mission_id)
+        except (StoreError, OSError, ValueError) as exc:
+            raise LocalServiceError("Local prerequisite evidence unavailable: " + mission_id) from exc
 
     def local_service_receipt(self, mission_id: str) -> dict:
         from .local_service import LocalServiceResult, verify_document_result, digest_text
@@ -570,9 +578,13 @@ class StateStore:
                 or digest_text(row["receipt_json"]) != mission.candidate_sha
                 or row["spec_sha256"] != digest_text(raw_spec)):
             raise StoreError("Local service receipt is stale or damaged")
-        receipt = json.loads(row["receipt_json"])
-        result = LocalServiceResult(mission_id, row["spec_sha256"],
-                                    tuple(sorted(receipt["exports"].items())))
+        from .local_service import LocalServiceError
+        try:
+            receipt = json.loads(row["receipt_json"])
+            result = LocalServiceResult(mission_id, row["spec_sha256"],
+                                        tuple(sorted(receipt["exports"].items())))
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise LocalServiceError("Malformed local service receipt") from exc
         if verify_document_result(self.project_scope, raw_spec, result) != row["receipt_json"]:
             raise StoreError("Local service receipt does not match artifacts")
         return {"receipt_sha256": mission.candidate_sha, **receipt}

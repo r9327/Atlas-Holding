@@ -71,7 +71,28 @@ acceptent `--registry-root PATH --project NAME --expected-profile-digest SHA256`
 à la place des chemins historiques ; aucun espace absent n'est créé et la QA
 Doctor nécessite l'adaptateur déclaré. Les ACL natives du signataire, le
 vrai FULL GitHub et la qualification de tests non-Atlas restent à démontrer.
-Les services hors Git autonomes restent à raccorder au cycle de mission.
+Le premier service hors Git autonome est raccordé au même cycle de mission :
+`local-service-roadmap/v1` avec `project_digest`, missions `document_import`,
+critère typé `DOCUMENT_EXPORT_MATCHES_PINNED_SOURCES`, `parameters` contenant
+`id_field` et `sources` (nom de fichier simple → SHA-256). La colonne
+historique `repo` contient alors le resource ID interne `local:<digest>`,
+jamais une URL Git. Un grant local distinct et expirant est obligatoire,
+sans accès Git ni réseau. L'importeur, le DAG, le lease, la reprise et
+le routeur existants sont réutilisés ; outputs dans `artifacts/m-<id>/`.
+La preuve locale reproduit la conversion à partir des sources épinglées
+avant le DONE transactionnel, puis garde un reçu SHA-256 de l'identité,
+du contrat et des exports ; elle ne prétend pas être un SHA Git ou une CI.
+Une interruption permet le replay create-only (les outputs valides sont
+réutilisés, un conflit est BLOCKED). L'audit rehash les fichiers de sortie,
+et les dépendants refusent un artefact altéré. Une coupure au moment d'un
+hard-link peut laisser un staging à inspecter, jamais écrasé.
+CLI opérateur : `scope`, `import-local-roadmap NAME --expected-digest DIGEST FILE`,
+`authorize-local-documents NAME --expected-digest DIGEST --expires-epoch EPOCH`
+(`--revoke` pour retirer), `run-local NAME --expected-digest DIGEST [--once]`,
+`control-local NAME --expected-digest DIGEST status|pause|resume|stop|clear-stop`,
+`local-receipt NAME --expected-digest DIGEST MISSION`. Le dashboard Git
+refuse explicitement les preuves locales tant que son contrat n'est pas
+étendu ; la clôture générique et l'amendement local restent à raccorder.
 Premier service hors Git invoqué explicitement par l'opérateur :
 `project_registry_cli --root PATH import-documents NAME --expected-digest SHA256`.
 Réutilise le Documentaliste existant sur `workspace/` vers `artifacts/`,
