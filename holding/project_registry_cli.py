@@ -31,6 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     scope = actions.add_parser("scope", help="reserve or reopen an isolated local data space")
     scope.add_argument("name")
     scope.add_argument("--expected-digest", required=True)
+    migrate = actions.add_parser("prepare-migration", help="stage a stopped legacy snapshot, without activation")
+    migrate.add_argument("name")
+    migrate.add_argument("--expected-digest", required=True)
+    migrate.add_argument("--snapshot", type=Path, required=True)
+    migrate.add_argument("--snapshot-digest", required=True)
     check = actions.add_parser("verify-plan")
     check.add_argument("file", type=Path, help="planner-produced, exact-SHA roadmap")
     check.add_argument("--expected-profile-digest", required=True)
@@ -80,6 +85,19 @@ def main(argv: list[str] | None = None) -> int:
                    "kind": result.profile.kind, "digest": result.digest,
                    "database": str(result.database), "workspace": str(result.workspace),
                    "artifacts": str(result.artifacts), "execution_performed": False}
+        elif args.action == "prepare-migration":
+            from .migrations import prepare_project_migration
+            from .state_store import StoreError
+            try:
+                result = prepare_project_migration(
+                    registry, args.name, expected_profile_digest=args.expected_digest,
+                    snapshot=args.snapshot, expected_snapshot_digest=args.snapshot_digest)
+            except StoreError as exc:
+                raise ProjectRegistryError(str(exc)) from exc
+            out = {"status": "MIGRATION_PREPARED", "database": str(result.database),
+                   "source_digest": result.source_digest, "profile_digest": result.profile_digest,
+                   "mission_count": result.mission_count, "schema_version": result.schema_version,
+                   "execution_performed": False, "activated": False}
         elif args.action == "clear":
             registry.clear_selection()
             out = {"status": "SELECTION_CLEARED"}

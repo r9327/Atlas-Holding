@@ -5,14 +5,17 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from holding.autonomy import Mission
+import json
+from holding.autonomy import Mission, StandingGrant
+from holding.control import ControlPlane
+from holding.project_registry import ProjectRegistry
 from holding.daemon_lease import DaemonLease
-from holding.migrations import CURRENT_SCHEMA, SchemaMigrator
+from holding.migrations import CURRENT_SCHEMA, SchemaMigrator, prepare_project_migration
 from holding.schema import (
     CORE_SCHEMA, MODEL_SCHEMA_V1, RUNTIME_SCHEMA_V2, RUNTIME_SCHEMA_V3,
     apply_schema,
 )
-from holding.sqlite_backup import restore_snapshot
+from holding.sqlite_backup import restore_snapshot, create_snapshot, digest_file
 from holding.state_store import StateStore, StoreError
 
 class MigrationTests(unittest.TestCase):
@@ -195,5 +198,91 @@ class MigrationTests(unittest.TestCase):
     def test_stale_daemon_cannot_upgrade(self):
         self.lease.release()
         with self.assertRaises(StoreError):self.migrator.ensure(lease_owner=self.lease.owner)
+
+class ProjectMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.registry = ProjectRegistry(self.root / "registry")
+        self.entry = self.registry.register(json.dumps({
+            "schema": "project-profile/v1", "name": "atlas-project",
+            "repository": "r9327/Dof-Atlas", "branch": "feat/work",
+            "checkout_dir": "atlas-work", "commands": {"test": ["python", "-m", "unittest"]},
+            "adapters": ["doctor"]}))
+        self.source = self.root / "legacy.sqlite"
+        self.backup = self.root / "snapshot.sqlite"
+
+    def snapshot(self, *, stopped=True, foreign=False, lease=False):
+        with ControlPlane(self.source) as control:
+            control.import_roadmap(json.dumps({
+                "repo": "r9327/Dof-Atlas", "missions": [
+                    {"id": "one", "operation": "code", "acceptance": ["test"]},
+                    {"id": "two", "operation": "code", "acceptance": ["test"],
+                     "depends_on": ["one"]}]}), source="legacy")
+            control.store.grant_for_onboarding(StandingGrant(
+                "r9327/Dof-Atlas", frozenset({"code"}), 9999999999))
+            if foreign:
+                control.store.add_missions([Mission("foreign", "example/other")])
+            if stopped:
+                control.request_stop()
+            if lease:
+                apply_schema(control.store.db, RUNTIME_SCHEMA_V2)
+                control.store.db.execute("INSERT INTO daemon_lease VALUES(1,'old',9999999999)")
+            return create_snapshot(control.store.db, self.backup)
+
+    def prepare(self, snap, **overrides):
+        args = dict(expected_profile_digest=self.entry.digest,
+                    snapshot=snap.database, expected_snapshot_digest=snap.digest)
+        args.update(overrides)
+        return prepare_project_migration(self.registry, self.entry.profile.name, **args)
+
+    def test_prepared_copy_preserves_history_but_not_usable_authority(self):
+        snap = self.snapshot()
+        source_before = digest_file(self.source)
+        result = self.prepare(snap)
+        self.assertEqual(result.mission_count, 2)
+        self.assertEqual(digest_file(self.source), source_before)
+        self.assertEqual(digest_file(snap.database), snap.digest)
+        with ControlPlane.for_project(self.registry, self.entry.profile.name,
+                                      expected_digest=self.entry.digest) as control:
+            self.assertEqual([m.id for m in control.store.missions()], ["one", "two"])
+            self.assertEqual(control.store.missions()[1].dependencies, ("one",))
+            self.assertTrue(control.snapshot().paused)
+            self.assertTrue(control.snapshot().stop_requested)
+            self.assertEqual(len(control.store._grants()), 1)
+            self.assertFalse(control.store._grants()[0].enabled)
+            self.assertEqual(control.store.db.execute("SELECT COUNT(*) FROM mission_specs").fetchone()[0], 2)
+            self.assertEqual(control.store.db.execute("SELECT COUNT(*) FROM roadmap_versions").fetchone()[0], 1)
+        with self.assertRaisesRegex(StoreError, "unused"):
+            self.prepare(snap)
+        # Rollback remains possible from the unchanged, verified backup.
+        restored = restore_snapshot(snap.database, self.root / "rollback.sqlite")
+        with StateStore(restored) as store:
+            self.assertTrue(store._grants()[0].enabled)
+            self.assertEqual(len(store.missions()), 2)
+
+    def test_foreign_history_refused_without_publishing(self):
+        snap = self.snapshot(foreign=True)
+        with self.assertRaisesRegex(StoreError, "another repository"):
+            self.prepare(snap)
+        scope = self.registry.open_scope(self.entry.profile.name, expected_digest=self.entry.digest)
+        self.assertFalse(scope.database.exists())
+
+    def test_live_snapshot_refused(self):
+        snap = self.snapshot(stopped=False)
+        with self.assertRaisesRegex(StoreError, "Stop the legacy"):
+            self.prepare(snap)
+
+    def test_held_lease_refused_even_when_stopped(self):
+        snap = self.snapshot(lease=True)
+        with self.assertRaisesRegex(StoreError, "lease must be released"):
+            self.prepare(snap)
+
+    def test_wrong_digest_refused(self):
+        snap = self.snapshot()
+        with self.assertRaisesRegex(StoreError, "digest differs"):
+            self.prepare(snap, expected_snapshot_digest="f" * 64)
+
 
 if __name__=='__main__':unittest.main()

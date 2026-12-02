@@ -51,8 +51,18 @@ globale. Le contrôle canonique du DAG ne le valide plus deux fois pour un
 même import (HOPT-003/032 : réduction déterministe d'un appel de validation,
 sans prétendre à un gain temporel mesuré). Le moteur, les autres consommateurs de SQLite et les
 services hors Git ne sont pas encore raccordés à ce point d'entrée.
-La migration des anciennes missions reste explicite et à implémenter ;
-aucune installation ni preuve existante n'est déplacée automatiquement.
+La préparation de migration utilise `holding/migrations.py` et le backup SQLite
+existant : `project_registry_cli --root PATH prepare-migration NAME
+--expected-digest SHA256 --snapshot PATH --snapshot-digest SHA256`.
+Elle exige un snapshot vérifié d'une installation STOP, lease libérée et
+aucune mission RUNNING ; refuse les historiques d'autres dépôts et les
+destinations occupées. La copie complète conserve les IDs, dépendances,
+versions et preuves, épingle l'identité projet, reste STOP/PAUSE et désactive
+les grants copiés. Le snapshot et la base d'origine restent intacts.
+L'activation/cutover, le transfert des artefacts externes et la revalidation
+des preuves et permissions sur la nouvelle cible restent distincts ; aucune
+installation n'est déplacée automatiquement. Un historique multi-dépôts
+nécessite une migration dédiée, pas un filtrage silencieux.
 
 ## Tests
 - Profil valide Atlas ; profil simple Python fictif indépendant avec tests/build ; profil malformé refusé.
