@@ -37,6 +37,20 @@ class NativeCodeStaticAcceptanceTests(unittest.TestCase):
                 self.source(code)
                 _check_answer(self.path)
 
+    def test_reading_witness_requires_the_exact_docstring_and_no_other_code(self):
+        marker = "reading-p0-4b1b62df3d7835a9"
+        self.source(f"def answer():\n    {marker!r}\n    return 42\n")
+        _check_answer(self.path, reading_marker=marker)
+        with self.assertRaisesRegex(RuntimeError, "static acceptance"):
+            _check_answer(self.path)
+        for code in (
+                "def answer():\n    return 42\n",
+                "def answer():\n    'guessed'\n    return 42\n",
+                f"def answer():\n    {marker!r}\n    print(1)\n    return 42\n"):
+            self.source(code)
+            with self.assertRaisesRegex(RuntimeError, "static acceptance"):
+                _check_answer(self.path, reading_marker=marker)
+
     def test_hidden_import_time_execution_never_passes_static_qa(self):
         payloads = (
             "@__import__('os').system('echo unsafe')\ndef answer():\n    return 42\n",

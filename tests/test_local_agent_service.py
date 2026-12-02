@@ -33,9 +33,16 @@ class ServiceWithAgentTests(unittest.TestCase):
             script.write_text('''import json, sys
 req=json.load(sys.stdin)
 if req['action']=='health':
- print(json.dumps({'protocol':1,'action':'health','status':'ok','agent_ready':True}))
+ print(json.dumps({'protocol':1,'action':'health','status':'ok',
+                   'agent_ready':True,'project_contracts_v1':True}))
 else:
- print(json.dumps({'protocol':1,'action':'plan_patch','status':'ok','plan':{'files':[{'path':'src/generated.py','content':'result=42\\n'}], 'commit_message':'feat: local agent output'}}))
+ contracts=req['payload']['project_contracts']
+ assert contracts['commit']==req['payload']['base_sha']
+ assert contracts['documents'][0]['content']=='initial\\n'
+ ack={'commit':contracts['commit'], 'documents':[
+  {'path':doc['path'], 'sha256':doc['sha256']} for doc in contracts['documents']]}
+ print(json.dumps({'protocol':1,'action':'plan_patch','status':'ok',
+                   'project_contracts_ack':ack,'plan':{'files':[{'path':'src/generated.py','content':'result=42\\n'}], 'commit_message':'feat: local agent output'}}))
 ''')
             db=root/'holding.sqlite';root_sha=git(canonical,'rev-parse','HEAD')
             with StateStore(db) as store:
@@ -54,7 +61,8 @@ else:
             program=AgentProgram(Path(sys.executable).resolve(),(str(script),),timeout_seconds=3)
             with HoldingService.from_local_agent(ServiceSettings(db,idle_seconds=.05),program=program,
                     git=localgit,health_directory=root,online=lambda:False,
-                    github_pr_observer=broker) as service:
+                    github_pr_observer=broker,
+                    required_contract_paths=('README.md',)) as service:
                 self.assertIs(service.worker._adapters['code'].github_pr_observer,
                               broker)
                 self.assertEqual(service.start(),())

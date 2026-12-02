@@ -22,6 +22,56 @@ class GitWorktreeTests(unittest.TestCase):
         git(self.root,'add','README.md');git(self.root,'commit','-m','init')
         git(self.root,'remote','add','origin','https://github.com/r9327/Dof-Atlas.git')
         self.manager=GitWorktrees(self.root,Path(self.tmp.name)/'trees',REPO)
+    def test_starting_context_batches_reads_by_blob_and_preserves_every_path(self):
+        for name, content in (
+                ('same-a.md', 'same\n'), ('same-b.md', 'same\n'),
+                ('other.md', 'other'), ('huge-a.md', 'x' * 40000),
+                ('huge-b.md', 'x' * 40000)):
+            (self.root / name).write_bytes(content.encode('utf-8'))
+        git(self.root, 'add', '.')
+        git(self.root, 'commit', '-m', 'fixture contracts')
+        sha = git(self.root, 'rev-parse', 'HEAD')
+        with patch.object(self.manager, '_git_bytes',
+                          wraps=self.manager._git_bytes) as calls:
+            names = ('same-b.md', 'other.md', 'same-a.md')
+            context = self.manager.read_starting_contract_context(sha, names)
+        self.assertEqual([doc['path'] for doc in context['documents']], list(names))
+        self.assertEqual([doc['content'] for doc in context['documents']],
+                         ['same\n', 'other', 'same\n'])
+        self.assertEqual(context['utf8_bytes'], 15)
+        self.assertEqual(calls.call_count, 3)
+        self.assertEqual(len(calls.call_args_list[-1].kwargs['stdin'].splitlines()), 2)
+        with patch.object(self.manager, '_git_bytes',
+                          wraps=self.manager._git_bytes) as calls:
+            with self.assertRaisesRegex(GitSafetyError, 'context budget'):
+                self.manager.read_starting_contract_context(sha, ('huge-a.md', 'huge-b.md'))
+        self.assertEqual(calls.call_count, 2)
+        self.assertEqual(calls.call_args_list[-1].args, ('cat-file', '--batch-check'))
+
+    def test_exact_contract_retrieval_preserves_blob_bytes(self):
+        import hashlib
+        raw = "règle\n\n".encode('utf-8')
+        (self.root / 'AGENTS.md').write_bytes(raw)
+        git(self.root, 'add', 'AGENTS.md')
+        git(self.root, 'commit', '-m', 'fixture contract')
+        work = self.manager.create('contract1')
+        context = self.manager.read_contract_context('contract1', work.base_sha,
+                                                     ('AGENTS.md',))
+        doc = context['documents'][0]
+        self.assertEqual(doc['content'].encode('utf-8'), raw)
+        self.assertEqual(doc['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(doc['git_blob_sha'],
+                         git(self.root, 'rev-parse', work.base_sha + ':AGENTS.md'))
+        self.assertEqual(context['coverage'], 'EXPLICIT_PATHS_ONLY')
+        self.assertFalse(context['mutation_authorized'])
+        for paths in (('MISSING.md',), ('../AGENTS.md',), ('AGENTS.md', 'agents.md'),
+                      ('api_token.json',), ('AGENTS.md', 'AGENTS.md')):
+            with self.subTest(paths=paths), self.assertRaises(GitSafetyError):
+                self.manager.read_contract_context('contract1', work.base_sha, paths)
+        (work.path / 'AGENTS.md').write_text('dirty', encoding='utf-8')
+        with self.assertRaises(GitSafetyError):
+            self.manager.read_contract_context('contract1', work.base_sha, ('AGENTS.md',))
+
     def test_create_commit_without_writing_main(self):
         original=git(self.root,'rev-parse','HEAD')
         work=self.manager.create('feat1')

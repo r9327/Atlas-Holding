@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from holding.autonomy import Mission, StandingGrant
 from holding.ollama_observation import OllamaAllocation, OllamaAllocationObserver
 from holding.code_worker import LocalCodeWorker
+from holding.contract_scope import parse_contract_routes
 from holding.daemon_lease import DaemonLease
 from holding.executor import AuthorizedGit
 from holding.git_worktree import GitWorktrees
@@ -124,7 +125,12 @@ _EXACT_ANSWER_AST = ast.dump(
 )
 
 
-def _check_answer(candidate: Path) -> None:
+def _expected_reading_ast(marker: str) -> str:
+    return ast.dump(ast.parse(f"def answer():\n    {marker!r}\n    return 42\n"),
+                    include_attributes=False)
+
+
+def _check_answer(candidate: Path, *, reading_marker: str | None = None) -> None:
     """Static, NON-EXECUTING checker for exactly one harmless function."""
     if (not isinstance(candidate, Path) or candidate.is_symlink()
             or not candidate.is_file()
@@ -135,7 +141,9 @@ def _check_answer(candidate: Path) -> None:
                            filename=str(candidate))
     except (SyntaxError, UnicodeError, ValueError) as exc:
         raise RuntimeError("Invalid candidate Python source") from exc
-    if ast.dump(syntax, include_attributes=False) != _EXACT_ANSWER_AST:
+    expected = (_EXACT_ANSWER_AST if reading_marker is None
+                else _expected_reading_ast(reading_marker))
+    if ast.dump(syntax, include_attributes=False) != expected:
         raise RuntimeError("Independent static acceptance check failed")
 
 def _mission_receipt(*, live_model: bool, model_name: str,
@@ -243,7 +251,7 @@ def _publish_receipt(target: Path, receipt: dict) -> str:
 
 
 def run(agent: Path, *, real_model: Path | None = None,
-        receipt_json: Path | None = None) -> None:
+        receipt_json: Path | None = None, qualify_reading: bool = False) -> None:
     if os.name != "nt":
         raise RuntimeError("Frozen native Windows coding smoke needs Windows")
     if (not agent.is_absolute() or not agent.is_file() or agent.is_symlink()
@@ -253,6 +261,8 @@ def run(agent: Path, *, real_model: Path | None = None,
     if shutil.which("git") is None:
         raise RuntimeError("Git is mandatory for isolated worktree proof")
     actual = real_model is not None
+    if qualify_reading and not actual:
+        raise ValueError("Reading qualification requires a real pinned local model")
     if actual:
         from holding.ollama_protocol import _config, _installed_model
         if (not real_model.is_absolute() or real_model.is_symlink()
@@ -285,6 +295,18 @@ def run(agent: Path, *, real_model: Path | None = None,
             (canonical / "README.md").write_text(
                 "This is an isolated test repository, not Dof-Atlas.\n",
                 encoding="utf-8")
+            reading_marker = None
+            if qualify_reading:
+                # The marker is only in an explicitly enrolled hidden rule.
+                # It is not in the acceptance task or optional source scan.
+                import secrets
+                reading_marker = "reading-p0-" + secrets.token_hex(8)
+                (canonical / ".ai").mkdir()
+                (canonical / ".ai" / "reading-contract.md").write_text(
+                    "In the generated answer() function, add a docstring that is "
+                    f"exactly {reading_marker!r}. Do not add any other code.\n",
+                    encoding="utf-8")
+                _git(canonical, "add", ".ai/reading-contract.md")
             _git(canonical, "add", "README.md")
             _git(canonical, "commit", "-m", "test: isolated initial commit")
             base = _git(canonical, "rev-parse", "HEAD")
@@ -325,8 +347,16 @@ def run(agent: Path, *, real_model: Path | None = None,
                         pinned_arguments=((str(real_model), _sha(real_model)),),
                     )
                     child = LocalProcessAgent(program)
+                    baseline = ("README.md",) if qualify_reading else None
+                    routes = (parse_contract_routes({
+                        "native-code-smoke": {
+                            "patch_paths": ["src/feature.py"],
+                            "contracts": [".ai/reading-contract.md"],
+                        },
+                    }, baseline) if qualify_reading else ())
                     worker = LocalCodeWorker(
-                        authorized, child, health_directory=health_dir)
+                        authorized, child, health_directory=health_dir,
+                        required_contract_paths=baseline, contract_routes=routes)
                     if not worker.ready():
                         raise RuntimeError("Native agent/model health unavailable")
                     started = time.monotonic()
@@ -366,7 +396,19 @@ def run(agent: Path, *, real_model: Path | None = None,
                         raise RuntimeError("Agent changed an unauthorized path")
                     if _git(path, "status", "--porcelain"):
                         raise RuntimeError("Candidate worktree not clean after commit")
-                    _check_answer(path / "src" / "feature.py")
+                    _check_answer(path / "src" / "feature.py", reading_marker=reading_marker)
+                    if qualify_reading:
+                        records = [row for row in store.events()
+                                   if row["event"] == "CODER_CONTEXT_MEASUREMENT"]
+                        if len(records) != 1:
+                            raise RuntimeError("One context sample is required")
+                        metrics = json.loads(records[0]["detail"])
+                        if type(metrics.get("prompt_tokens")) is not int or metrics["prompt_tokens"] <= 0:
+                            raise RuntimeError("Real Ollama prompt token count was not observed")
+                        print("NONRELEASE_READING_CONTRACT_APPLIED " + json.dumps(
+                            {"base_commit_sha": base, "candidate_commit_sha": candidate_sha,
+                             "context_metrics": metrics}, sort_keys=True))
+
                     state = store.missions()[0].state
                     if state != "RUNNING":
                         raise RuntimeError("Coding role must return with RUNNING state")
@@ -465,8 +507,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--receipt-json", type=Path,
         help="Write nonrelease local proof in a new JSON file; refuses overwrite")
+    parser.add_argument("--qualify-reading", action="store_true",
+                        help="Require a new marker from exact enrolled rules; real model only")
     args = parser.parse_args(argv)
-    run(args.agent, real_model=args.model_json, receipt_json=args.receipt_json)
+    if args.qualify_reading and args.model_json is None:
+        parser.error("--qualify-reading requires --model-json")
+    run(args.agent, real_model=args.model_json, receipt_json=args.receipt_json,
+        qualify_reading=args.qualify_reading)
     return 0
 
 

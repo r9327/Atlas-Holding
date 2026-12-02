@@ -1,6 +1,42 @@
 # Atlas Holding — point d'entrée IA
 
-Ce document est l'entrée canonique pour les contributions IA au dépôt **Atlas-Holding**. Lire AGENTS.md, ZERO_TRUST_RULES.md et les contrats applicables avant une édition non triviale. Les missions dans Dof-Atlas restent gouvernées par ses propres règles au SHA courant.
+Ce document est l'entrée canonique pour les contributions IA au dépôt **Atlas-Holding**. Lire AGENTS.md, docs/AGENT_OPERATING_CONTRACT.md, ZERO_TRUST_RULES.md et les contrats applicables avant une édition non triviale. Les missions dans Dof-Atlas restent gouvernées par ses propres règles au SHA courant.
+
+## Premier ordre
+
+1. Épingler le SHA et ouvrir le premier fichier ou test qui permet de diagnostiquer la demande. Ce premier acte est en lecture seule; inutile de charger tous les contrats pour l'effectuer.
+2. Avec shell, lancer `python -B -X utf8 -m tools.ai_reading --sha SHA --task localized_fix --path FICHIER --first-order`. Adapter le type de tâche et répéter `--path` ou `--lot` si besoin. La sortie indique la prochaine lecture et la liste des textes requis avant édition, sans exporter leurs contenus.
+3. Avec GitHub seul, lire le fichier au SHA épinglé, puis les contrats obligatoires d'AGENTS.md et ceux du lot, par blobs au même SHA. Si un texte manque, poursuivre le diagnostic indépendant et suspendre la seule mutation concernée.
+4. Avant la première écriture, lire les textes applicables en entier et suivre la boucle ci-dessous. Le mode `--include-contracts` est une exportation explicite; ne pas l'utiliser comme étape de démarrage. Aucun reçu ne donne un droit d'écriture.
+
+En reprise, ajouter `--previous-sha SHA_PRECEDENT` au `--first-order` :
+le plan compare les blobs des contrats actuellement sélectionnés sans relire
+leurs textes. Il distingue les changements, les absences antérieures et les
+contrats actuels manquants. Cette comparaison ne vérifie ni le scope historique,
+ni une lecture antérieure, ni une permission ou une preuve transférable.
+
+### Premier patch en local
+
+Après avoir lu les contrats complets, générer le reçu en dehors du worktree
+avec `--receipt-only`, puis appliquer le patch par le même outil avec
+`--guarded-patch RECU.json < PATCH.diff`. Garder exactement les mêmes
+`--sha`, `--task`, `--path`, `--lot` et `--provider`. Préparer le diff
+sans modifier le worktree ; il doit être propre, lié au clone Holding et
+sur une branche de travail dédiée.
+
+Le contrôle recalcule le reçu v2, lie la branche et l'empreinte locale du
+worktree, compare HEAD et refuse les fichiers hors périmètre. Générer et
+vérifier le reçu dans le même worktree ; après un changement de branche,
+un déplacement ou une migration de l'ancien format v1, le régénérer. Ce premier patch ne prend en charge que les modifications de
+fichiers texte existants et les place dans l’index sans commit ni push.
+Le diff et les blobs Git cibles doivent être UTF-8 sans octet NUL ; le
+contrôle inspecte au maximum 8 Mio de blobs cibles distincts, sans troncature.
+Un encodage différent ou un budget dépassé impose le parcours du propriétaire.
+L’ajout, la suppression, le renommage, le changement de mode ou un patch
+binaire nécessitent le parcours explicite du propriétaire du dépôt.
+Sans shell, le verrou local ne contrôle pas les écritures GitHub : vérifier
+les mêmes règles et le SHA avant l’action autorisée, sans prétendre avoir
+exécuté ce contrôle. Un reçu n’atteste toujours pas la compréhension.
 
 ## Boucle de travail obligatoire
 
@@ -27,4 +63,4 @@ des synonymes de `CERTIFIED`.
 
 Toute modification des instructions d'agents, profils, skills, plugins, registre, CI ou garde-fous doit examiner les consommateurs directs, commandes existantes, permissions, statut d'implémentation et conflits. Garder une autorité canonique et des pointeurs dans les entrées fournisseur.
 
-Contrats: AGENTS.md (orchestration et sécurité), ZERO_TRUST_RULES.md (règles courtes), docs/TOOLCHAIN.md et docs/LOCAL_MCP.md (outils), docs/HOLDING_CERTIFICATION.md (preuves), docs/QUALITY_RELEASE_GATES.md et docs/WINDOWS_LIVE_ACCEPTANCE.md (acceptation native).
+Contrats: AGENTS.md (entrée), docs/AGENT_OPERATING_CONTRACT.md (orchestration et sécurité, contrat intégral), ZERO_TRUST_RULES.md (règles courtes), docs/TOOLCHAIN.md et docs/LOCAL_MCP.md (outils), docs/HOLDING_CERTIFICATION.md (preuves), docs/QUALITY_RELEASE_GATES.md et docs/WINDOWS_LIVE_ACCEPTANCE.md (acceptation native).

@@ -536,6 +536,29 @@ json.dump({'schema_version':1,'request_id':r['request_id'],'status':'OK',
         self.assertFalse((self.root / "state.sqlite").exists())
         self.assertFalse((self.root / "worktrees").exists())
 
+    def test_contract_aware_adapter_health_is_valid_and_required_when_enrolled(self):
+        from holding.daemon_entry import main
+        import contextlib
+
+        def probe():
+            self.save()
+            with contextlib.redirect_stdout(io.StringIO()):
+                return main(["--check-model-health", "--config", str(self.config)])
+
+        self.assertEqual(probe(), 0)
+        self.data.update(schema=7, github=None, mcp=None, dashboard={
+            "executable": self.data["executable"],
+            "executable_sha256": self.data["executable_sha256"],
+            "script": None, "script_sha256": None, "readonly": True,
+        }, required_contract_paths=["README.md"])
+        self.assertEqual(probe(), 2)
+        source = self.script.read_text()
+        self.script.write_text(source.replace("'agent_ready':True",
+            "'agent_ready':True,'project_contracts_v1':True"))
+        self.data["argument_sha256"][str(self.script)] = hashlib.sha256(
+            self.script.read_bytes()).hexdigest()
+        self.assertEqual(probe(), 0)
+
     def test_installed_local_model_health_rejects_dirty_clone_or_tampered_pin(self):
         from holding.daemon_entry import main
         import contextlib

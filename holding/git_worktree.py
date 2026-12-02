@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 
+from .git_contract_blobs import ContractBlobError, read_contract_blobs
+
 _REPO = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 _ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$')
 _SHA = re.compile(r'^[0-9a-f]{40}$')
@@ -17,6 +19,26 @@ _PROTECTED = frozenset({'main', 'master'})
 
 class GitSafetyError(RuntimeError):
     pass
+
+
+def validate_contract_paths(paths: tuple[str, ...]) -> None:
+    """Validate trusted scope before any Git read or model dispatch."""
+    if type(paths) is not tuple or not 1 <= len(paths) <= 32:
+        raise GitSafetyError('Explicit contract paths required')
+    private = ('secret', 'token', 'credential', 'password', 'private',
+               'apikey', 'api_key', '.env', '.pem', '.key', '.p12',
+               'id_rsa', 'id_ed25519')
+    for path in paths:
+        if (not isinstance(path, str) or not 1 <= len(path) <= 240
+                or not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', path)
+                or any(part.casefold() in ('', '.', '..', '.git') or part.startswith('-')
+                       or any(word in part.casefold() for word in private)
+                       for part in path.split('/'))
+                or Path(path).suffix.casefold() not in
+                {'.md', '.json', '.txt', '.toml', '.yaml', '.yml'}):
+            raise GitSafetyError('Unsafe explicit contract path')
+    if len(set(path.casefold() for path in paths)) != len(paths):
+        raise GitSafetyError('Duplicate contract paths')
 
 
 @dataclass(frozen=True)
@@ -53,6 +75,11 @@ class GitWorktrees:
             raise GitSafetyError('Workspace must be isolated from the canonical checkout')
 
     def _git(self, *args: str, cwd: Path | None = None, timeout: int = 30) -> str:
+        return self._git_bytes(*args, cwd=cwd, timeout=timeout).decode(
+            'utf-8', errors='surrogateescape').strip()
+
+    def _git_bytes(self, *args: str, cwd: Path | None = None, timeout: int = 30,
+                   local_only: bool = False, stdin: bytes | None = None) -> bytes:
         """Fixed Git argv, bounded output and a terminated process tree on failure.
 
         A subprocess.run(timeout=...) kills only the direct Git process, while
@@ -60,7 +87,9 @@ class GitWorktrees:
         """
         import time
 
-        if not args or not 1 <= timeout <= 300:
+        if (not args or not 1 <= timeout <= 300
+                or (stdin is not None and (not local_only or not isinstance(stdin, bytes)
+                                           or len(stdin) > 4096))):
             raise GitSafetyError('Git operation must have bounded arguments and timeout')
         environment = {key: value for key, value in os.environ.items()
                        if not key.upper().startswith('GIT_')}
@@ -68,9 +97,19 @@ class GitWorktrees:
                            GIT_PAGER='cat', GIT_OPTIONAL_LOCKS='0',
                            GIT_LFS_SKIP_SMUDGE='1')
         environment.pop('GIT_CONFIG_COUNT', None)
+        if local_only:
+            environment.update(GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
         output_cap, error_cap = 4 * 1024 * 1024, 256 * 1024
         process = job = None
-        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            output = stack.enter_context(tempfile.TemporaryFile())
+            errors = stack.enter_context(tempfile.TemporaryFile())
+            input_file = subprocess.DEVNULL
+            if stdin is not None:
+                input_file = stack.enter_context(tempfile.TemporaryFile())
+                input_file.write(stdin)
+                input_file.seek(0)
             try:
                 if os.name == 'nt':
                     from .windows_job import WindowsJob, CREATE_SUSPENDED
@@ -78,7 +117,7 @@ class GitWorktrees:
                 started = time.monotonic()
                 process = subprocess.Popen(
                     [str(self.git_executable), '-C', str(cwd or self.root), *args],
-                    stdout=output, stderr=errors, stdin=subprocess.DEVNULL,
+                    stdout=output, stderr=errors, stdin=input_file,
                     env=environment, shell=False,
                     start_new_session=(os.name != 'nt'),
                     creationflags=((getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
@@ -104,7 +143,7 @@ class GitWorktrees:
                     'utf-8', errors='replace')[-300:]
                 if process.returncode:
                     raise GitSafetyError(f'Git {args[0]} failed: {error}')
-                return stdout.decode('utf-8', errors='surrogateescape').strip()
+                return stdout
             except (OSError, subprocess.SubprocessError) as exc:
                 raise GitSafetyError('Git unavailable or failed to start') from exc
             finally:
@@ -152,7 +191,8 @@ class GitWorktrees:
             raise GitSafetyError('Unsafe mission name')
         return f'holding/{mission_id}'
 
-    def create(self, mission_id: str, *, base: str = 'main') -> Worktree:
+    def create(self, mission_id: str, *, base: str = 'main',
+               expected_sha: str | None = None) -> Worktree:
         if base not in _PROTECTED:
             raise GitSafetyError('Base must be an explicitly allowed protected branch')
         self.inspect_canonical()
@@ -163,6 +203,8 @@ class GitWorktrees:
         sha = self._git('rev-parse', '--verify', f'refs/heads/{base}^{{commit}}').lower()
         if not _SHA.fullmatch(sha):
             raise GitSafetyError('Invalid starting commit')
+        if expected_sha is not None and sha != expected_sha:
+            raise GitSafetyError('Base moved after contract preflight')
         self.workspace.mkdir(parents=True, exist_ok=True)
         if self.workspace.is_symlink() or dest.parent.resolve() != self.workspace.resolve():
             raise GitSafetyError('Unsafe workspace path')
@@ -190,6 +232,64 @@ class GitWorktrees:
         if not _SHA.fullmatch(ref):
             raise GitSafetyError('Invalid worktree HEAD')
         return Worktree(dest, branch, ref)
+
+    def read_contract_context(self, mission_id: str, expected_sha: str,
+                              paths: tuple[str, ...]) -> dict:
+        """Retrieve explicitly selected project contracts, never choose their scope.
+
+        The trusted project/profile/Doctor owner supplies the full applicable
+        paths. This method only binds their exact Git bytes to the mission tree.
+        Missing, nonregular, oversized or non-UTF-8 documents block retrieval.
+        """
+        if not isinstance(expected_sha, str) or not _SHA.fullmatch(expected_sha):
+            raise GitSafetyError('Exact candidate SHA required')
+        validate_contract_paths(paths)
+        work = self.inspect(mission_id)
+        if (work.base_sha != expected_sha
+                or self._git('status', '--porcelain', cwd=work.path)):
+            raise GitSafetyError('Contract retrieval requires a clean exact worktree')
+        context = self._contract_context(work.path, expected_sha, paths)
+        if (self.inspect(mission_id) != work
+                or self._git('status', '--porcelain', cwd=work.path)):
+            raise GitSafetyError('Worktree changed during contract retrieval')
+        return context
+
+    def read_starting_contract_context(self, expected_sha: str,
+                                       paths: tuple[str, ...]) -> dict:
+        """Check exact starting rules in the canonical repository before creating a worktree."""
+        if not isinstance(expected_sha, str) or not _SHA.fullmatch(expected_sha):
+            raise GitSafetyError('Exact candidate SHA required')
+        validate_contract_paths(paths)
+        return self._contract_context(self.root, expected_sha, paths)
+
+    def _contract_context(self, root: Path, expected_sha: str,
+                          paths: tuple[str, ...]) -> dict:
+        tree = self._git_bytes('--literal-pathspecs', 'ls-tree', '--full-tree', '-z',
+                               expected_sha, '--', *paths, cwd=root, local_only=True)
+        requested = {path.encode('ascii'): path for path in paths}
+        blobs = {}
+        for record in tree.split(b'\0'):
+            match = re.fullmatch(rb'100(?:644|755) blob ([a-f0-9]{40})\t([^\0]+)', record)
+            if match and match[2] in requested:
+                path = requested[match[2]]
+                if path in blobs:
+                    raise GitSafetyError('Duplicate Git contract entry')
+                blobs[path] = match[1].decode('ascii')
+        def read(*args: str, stdin: bytes) -> bytes:
+            return self._git_bytes(*args, cwd=root, local_only=True, stdin=stdin)
+
+        # The complete serialized request is independently bounded by its owner.
+        limit = 64 * 1024
+        try:
+            selected = read_contract_blobs(blobs, paths, read, max_document=limit,
+                                           max_total=limit)
+        except ContractBlobError as exc:
+            raise GitSafetyError(str(exc)) from exc
+        documents = [{'path': doc.path, 'git_blob_sha': doc.blob_sha, 'sha256': doc.digest,
+                      'utf8_bytes': doc.size, 'content': doc.text} for doc in selected]
+        return {'repository': self.repository, 'commit': expected_sha,
+                'coverage': 'EXPLICIT_PATHS_ONLY', 'documents': documents,
+                'utf8_bytes': sum(doc.size for doc in selected), 'mutation_authorized': False}
 
     def inspect_recovery(self, mission_id: str) -> bool:
         """Only a clean, unchanged worktree is eligible for manual retry.

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from tools.ai_policy_check import REQUIRED, ROOT, verify
+from tools.ai_reading import CORE, OPERATING_CONTRACT, PROVIDERS, SPECIALIZED
 
 
 class AiPolicyCheckTests(unittest.TestCase):
@@ -26,6 +27,26 @@ class AiPolicyCheckTests(unittest.TestCase):
     def test_missing_contract_blocks(self) -> None:
         (self.root / "ZERO_TRUST_RULES.md").unlink()
         self.assertIn("missing or empty contract: ZERO_TRUST_RULES.md", verify(self.root))
+
+    def test_route_catalogue_is_covered_by_policy(self) -> None:
+        self.assertTrue(set((*CORE, *SPECIALIZED, *PROVIDERS.values())) <= set(REQUIRED))
+
+    def test_missing_operating_contract_blocks(self) -> None:
+        (self.root / OPERATING_CONTRACT).unlink()
+        self.assertIn(f"missing or empty contract: {OPERATING_CONTRACT}", verify(self.root))
+
+    def test_operating_contract_pointer_is_required(self) -> None:
+        for name in ("AGENTS.md", "AI_ENTRYPOINT.md", "ZERO_TRUST_RULES.md", *PROVIDERS.values()):
+            with self.subTest(name=name):
+                path = self.root / name
+                original = path.read_text(encoding="utf-8")
+                path.write_text(original.replace(OPERATING_CONTRACT, "unrelated.md"), encoding="utf-8")
+                self.assertIn(f"missing operating contract pointer: {name}", verify(self.root))
+                path.write_text(original, encoding="utf-8")
+
+    def test_unreadable_operating_contract_blocks(self) -> None:
+        (self.root / OPERATING_CONTRACT).write_bytes(b"\xff")
+        self.assertIn(f"unreadable contract: {OPERATING_CONTRACT}", verify(self.root))
 
     def test_unqualified_model_name_blocks(self) -> None:
         path = self.root / ".ai/task_profiles.json"

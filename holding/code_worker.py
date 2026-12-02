@@ -16,6 +16,7 @@ import time
 from .autonomy import Mission
 from dataclasses import asdict
 from .executor import AuthorizedGit
+from .contract_scope import ContractRoute, select_contract_paths, routes_document, parse_contract_routes
 from .existing_code import inspect_existing_code, ExistingCodeError
 from .github_pr_inventory import OpenPrInventory
 from .github_pr_changed_paths import PrChangedPaths
@@ -32,11 +33,17 @@ _PROTECTED_TERMS = ('doctor', 'security', 'permission', 'authorization',
                     'authentication', 'credential', 'signature', 'certif',
                     'workflow', 'policy', 'secrets', 'token', 'gate')
 _PROTECTED_COMPONENTS = {'tests', 'test', '.github', 'holding', 'ci', 'certification'}
+_PROTECTED_RULE_FILES = frozenset({
+    'agents.md', 'ai_entrypoint.md', 'zero_trust_rules.md',
+    'development_guardrails.md', 'agent_operating_contract.md',
+    'claude.md', 'copilot-instructions.md', 'ai_context.md', 'graphify.md',
+})
 
 
 def _protected_patch_path(path: Path) -> bool:
     parts = [part.casefold() for part in path.parts]
-    return (any(part in _PROTECTED_COMPONENTS for part in parts) or
+    return (any(part in _PROTECTED_COMPONENTS or part in _PROTECTED_RULE_FILES
+                for part in parts) or
             any(term in part for part in parts for term in _PROTECTED_TERMS) or
             any(part.startswith(('test_', 'ci_')) or part in ('conftest.py', 'tox.ini') for part in parts))
 
@@ -50,10 +57,34 @@ class LocalCodeWorker:
     """Call a preinstalled local agent, validate patch files, commit via leased Git."""
 
     def __init__(self, authorized_git: AuthorizedGit, agent: LocalProcessAgent,
-                 *, health_directory: Path, github_pr_observer=None):
+                 *, health_directory: Path, github_pr_observer=None,
+                 required_contract_paths: tuple[str, ...] | None = None,
+                 contract_routes: tuple[ContractRoute, ...] = ()):
         if (github_pr_observer is not None
                 and not callable(getattr(github_pr_observer, "observe_open_prs", None))):
             raise CodePlanError("Invalid trusted GitHub PR observer")
+        if (required_contract_paths is not None
+                and (type(required_contract_paths) is not tuple
+                     or not required_contract_paths
+                     or any(not isinstance(path, str) for path in required_contract_paths))):
+            raise CodePlanError('Trusted explicit contract scope required')
+        # The trusted project owner selects these paths; mission/model data
+        # never supplies them. None is the legacy, unqualified context path.
+        try:
+            if type(contract_routes) is not tuple or any(type(r) is not ContractRoute
+                                                         for r in contract_routes):
+                raise GitSafetyError('Expected immutable trusted contract routes')
+            if contract_routes:
+                if required_contract_paths is None:
+                    raise GitSafetyError('Trusted contract routes require baseline rules')
+                if len({r.mission_id for r in contract_routes}) != len(contract_routes):
+                    raise GitSafetyError('Duplicate contract route')
+                contract_routes = parse_contract_routes(routes_document(contract_routes),
+                                                        required_contract_paths)
+        except (GitSafetyError, TypeError) as exc:
+            raise CodePlanError('Invalid trusted project contract routing') from exc
+        self.contract_routes = contract_routes
+        self.required_contract_paths = required_contract_paths
         self.github_pr_observer = github_pr_observer
         self.git = authorized_git
         self.agent = agent
@@ -67,7 +98,10 @@ class LocalCodeWorker:
         if self._last_health is not None and now-self._last_health[0] < 15:
             return self._last_health[1]
         try:
-            ok = self.agent.request('health', {}, cwd=self.health_directory).get('agent_ready') is True
+            health = self.agent.request('health', {}, cwd=self.health_directory)
+            ok = (health.get('agent_ready') is True
+                  and (self.required_contract_paths is None
+                       or health.get('project_contracts_v1') is True))
         except (AgentProcessError, OSError):
             ok = False
         self._last_health = (now, ok)
@@ -119,6 +153,21 @@ class LocalCodeWorker:
             raise CodePlanError('Patch exceeds total size limit')
         return result
 
+    @staticmethod
+    def _valid_context_metrics(metrics: object) -> bool:
+        limits = {
+            'prompt_tokens': 10_000_000,
+            'server_total_ns': 86_400_000_000_000,
+            'server_prompt_ns': 86_400_000_000_000,
+            'message_characters': 10_000_000,
+            'loopback_request_ns': 86_400_000_000_000,
+        }
+        optional = {'prompt_tokens', 'server_total_ns', 'server_prompt_ns'}
+        return (type(metrics) is dict and set(metrics) == set(limits)
+                and all((v is None and k in optional)
+                        or (type(v) is int and 0 <= v <= limits[k])
+                        for k, v in metrics.items()))
+
     def _mission_context(self, mission: Mission) -> tuple[tuple[str, ...], str | None]:
         """Recover exact persisted acceptance and global user project direction."""
         table = self.git.store.db.execute(
@@ -158,7 +207,16 @@ class LocalCodeWorker:
         if not self.ready():
             raise AgentProcessError('Agent health check failed')
         # Supervisor, not the model, chooses/reuses the exact worktree.
-        worktree = self.git.create(mission.id)
+        contract_context, route = None, None
+        if self.required_contract_paths is None:
+            worktree = self.git.create(mission.id)
+        else:
+            try:
+                paths, route = select_contract_paths(
+                    self.required_contract_paths, self.contract_routes, mission.id)
+                worktree, contract_context = self.git.create_with_contracts(mission.id, paths)
+            except GitSafetyError as exc:
+                raise CodePlanError('Required project context unavailable') from exc
         if self.git.git._git('status', '--porcelain', cwd=worktree.path):
             raise CodePlanError('Worktree must be clean before agent starts')
         request = {'mission_id': mission.id, 'repository': mission.repo,
@@ -171,6 +229,11 @@ class LocalCodeWorker:
         # context is advisory and cannot waive independent QA or skip a task.
         if self.git.git._git('rev-parse', 'HEAD', cwd=worktree.path) != worktree.base_sha:
             raise CodePlanError('Worktree HEAD moved before existing-code discovery')
+        if contract_context is not None:
+            request['project_contracts'] = contract_context
+            request['measure_context'] = True
+        if route is not None:
+            request['approved_patch_paths'] = list(route.patch_paths)
         def read_git(*args: str) -> str:
             return self.git.git._git(*args, cwd=worktree.path)
         try:
@@ -250,10 +313,42 @@ class LocalCodeWorker:
         if self.git.git._git('status', '--porcelain', cwd=worktree.path):
             raise CodePlanError('Agent modified worktree instead of proposing a patch')
         self.git.git.inspect_canonical()
-        if set(response) != {'protocol', 'action', 'status', 'plan'}:
+        if self.git.git.inspect(mission.id) != worktree:
+            raise CodePlanError('Worktree identity changed during model generation')
+        response_fields = {'protocol', 'action', 'status', 'plan'}
+        if self.required_contract_paths is not None:
+            response_fields.add('project_contracts_ack')
+            context = request['project_contracts']
+            expected_ack = {
+                'commit': context['commit'],
+                'documents': [
+                    {'path': doc['path'], 'sha256': doc['sha256']}
+                    for doc in context['documents']
+                ],
+            }
+            if response.get('project_contracts_ack') != expected_ack:
+                raise CodePlanError('Agent did not acknowledge the exact required project contracts')
+        if request.get('measure_context') is True and 'context_metrics' in response:
+            response_fields.add('context_metrics')
+        if set(response) != response_fields:
             raise CodePlanError('Agent response contains unsupported actions')
+        if 'context_metrics' in response:
+            metrics = response['context_metrics']
+            if self._valid_context_metrics(metrics):
+                with self.git.store._transaction():
+                    self.git.store._assert_daemon_fence(self.git.lease.owner)
+                    self.git.store._event(mission.id, 'CODER_CONTEXT_MEASUREMENT',
+                                          json.dumps(metrics, sort_keys=True))
         plan = response['plan']
         files = self._files(plan, worktree.path)
+        if route is not None and any(not route.covers(path) for path, _ in files):
+            raise CodePlanError('Agent patch leaves the enrolled mission scope')
+        if self.required_contract_paths is not None:
+            all_paths, _ = select_contract_paths(
+                self.required_contract_paths, self.contract_routes, '')
+            protected = {path.casefold() for path in all_paths}
+            if any(path.casefold() in protected for path, _ in files):
+                raise CodePlanError('Agent cannot change required project contracts')
         # The operator may have pressed Pause/STOP while the local model
         # generated its plan. No writes, even temporary files, after that.
         if self.git.store.background_suspended():
