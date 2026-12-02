@@ -1,5 +1,5 @@
 # P0 — Lecture IA compacte et fiable
-Date : 02/12/2026 · Statut : PARTIAL — inventaire et routage consultatif · Risque : HIGH (règles et validation, pas de permission nouvelle).
+Date : 02/12/2026 · Statut : PARTIAL — inventaire, bootstrap et reprise consultatifs · Risque : HIGH (règles et validation, pas de permission nouvelle).
 
 ## Résultat visé et limites
 Réduire le temps entre le premier ordre et le premier acte de développement pertinent, ainsi que les tokens et appels de lecture, sans réduire la qualité, les exigences, le niveau de preuve ou les contrôles existants. Priorité indépendante d'Opti V3, sans attendre la fin des autres PR. Une seule autorité par obligation, pas de deuxième routeur, moteur de validation, mémoire, registre ou workflow CI. Ne pas traiter le symptôme iOS comme cause démontrée; mesurer séparément latence réseau, fournisseur, outils et contexte. Aucune migration Doctor, refonte runtime, nouvelle dépendance obligatoire, dépense, permission ou modification de ruleset dans ce lot.
@@ -57,3 +57,31 @@ Volume indicatif : AGENTS.md 9 753, AI_ENTRYPOINT.md 3 320, ZERO_TRUST_RULES.md 
 Preuve ciblée : 10 tests unittest réussis dans des dépôts Git fixtures isolés sous Linux; fichiers testés à l'identique (objets Git `c6606f3218898e2e8fdf2c1450afa00f5419417d` pour l'outil et `a79fd206e95aea663604d738e8347a73ab3d5732` pour les tests). Le checkout intégral du dépôt n'a pas été accessible depuis l'environnement de test. Vérifications globales de politique/architecture et intégration réelle non exécutées; CI finale réservée au candidat complet. Aucun gain de tokens/latence n'est revendiqué.
 
 Reprise : terminer la matrice des obligations et la preuve de non-perte AIR-001/002/003, raccorder les consommateurs propriétaires sans nouveau routeur runtime (coordination #65), puis C/D selon le dispatch canonique. Ne pas confondre l'inventaire consultatif avec l'autorisation de mutation.
+
+## Reprise suivante — 02/12/2026
+
+- AIR-001 : PARTIAL. Comparaison des blobs de AGENTS.md, AI_ENTRYPOINT.md, ZERO_TRUST_RULES.md, des deux entrées fournisseurs, de tools/ai_policy_check.py et du workflow de certification entre `3ab9ae8d5813a0392161ca985e1cdc84db58fa15` et le candidat code `6d2d570b4302b459bc37724f80d5605b820135c2` : tous identiques. Aucune obligation supprimée de ces sources; la matrice exhaustive de routage transitif reste à établir avant raccourcissement.
+- AIR-002 : PENDING. Ne pas activer une entrée raccourcie avant preuve de couverture et raccord aux consommateurs. Les règles permanentes restent intactes.
+- AIR-003 : PARTIAL. Inventaire consultatif plus efficace : métadonnées Git groupées, taille par blob contrôlée avant lecture, validation du framing, des identités d'objets Git et SHA-256, lecture unique des blobs identiques par lot, maintien de chaque chemin dans le rapport.
+- AIR-004 : PARTIAL. `--bootstrap` rend et mesure le texte d'amorçage consultatif (Unicode/UTF-8, entrée fournisseur déclarée, total des contrats uniques, alerte >5 000 sans troncature); `--include-contracts` restitue le texte exact intégral des contrats sélectionnés. Les injections réelles, les critères de mission, le contexte du projet cible et les enveloppes d'outils ne sont pas mesurés.
+- AIR-005 : PENDING. Le CLI ne délivre aucun grant, PASS ou préflight runtime. Le contrôle par l'exécuteur reste à raccorder.
+- AIR-006 : PARTIAL. `--previous-sha` compare les blobs Git de la sélection actuelle à un précédent commit exact, sans cache parallèle ni lecture du contenu ancien. Aucun réemploi de permission, lecture ou preuve n'est autorisé; l'ancien scope et l'ancien contexte d'autorisation ne sont pas vérifiés. Handoff réel et reprise multi-projets restent ouverts.
+- AIR-007/008 : PENDING. Pas de recette fournisseur, moteur, Windows native ou certification finale.
+
+### Preuve ciblée et microbenchmark
+
+Les 20 tests de `tests/test_ai_reading.py` ont réussi sous Linux, Python 3.13.5, sur de vrais dépôts Git fixtures isolés. Les deux fichiers Python testés correspondent exactement aux objets Git du candidat code `6d2d570b4302b459bc37724f80d5605b820135c2` : outil `600bfcc3013bd1c1ca35bb60a236e281a5850e4d`, tests `e91094238e06e611051a3bf653b181b47bb7a05d`. Les cas incluent budget sans troncature, prévisualisation, dérive HEAD, worktree sale, reprise, blobs identiques et corruption simulée du flux Git.
+
+Comparaison avant `cd332ea8bdb9c7731cb7af0f68e1fea7036521e1` / après `6d2d570b4302b459bc37724f80d5605b820135c2`, même fixture Git à 17 contrats, lecture complète, bootstrap et comparaison de reprise; trois essais par variante, ordre alterné :
+
+| Mesure | Avant | Après |
+|---|---:|---:|
+| Commandes Git observées par inventaire | 73 | 12 |
+| Temps local, essais (ms) | 98,7 / 104,1 / 100,2 | 18,0 / 18,9 / 18,2 |
+| Médiane locale (ms) | 100,2 | 18,2 |
+| Documents sélectionnés | 17 | 17 |
+| Caractères du bootstrap fixture | 1102 | 1102 |
+
+Microbenchmark de l'inventaire uniquement, pas du modèle, d'un prompt injecté, d'une mission réelle ou du temps utilisateur. Aucun gain GPT/tokens ni couverture exhaustive ne sont revendiqués. Tests ciblés exacts, revue du diff et comparaison des chemins des PR ouvertes effectuées. Checkout intégral inaccessible (DNS GitHub), politique/architecture globale, tests Windows, vrais fournisseurs et certification finale NOT_RUN.
+
+Prochaine reprise : finir la cartographie obligatoire et stabiliser le raccord des propriétaires de #65 (code_worker, ollama_protocol, profil projet et mission), avant activation du bootstrap compact. Aucun transfert Doctor, aucune nouvelle permission, pas de deuxième moteur ni cache de reprise. Garder Draft.
