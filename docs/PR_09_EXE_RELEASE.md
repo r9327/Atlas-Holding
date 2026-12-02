@@ -13,6 +13,20 @@ scénario E2E restent à réaliser. Aucun EXE ni PASS natif n'est revendiqué ic
 
 **Livrable :** utilisateur télécharge un fichier depuis GitHub Releases, double-clique pour installer Atlas Holding, choisit son disque, télécharge/configure les outils nécessaires en une fois, démarre le Control Center puis la roadmap.
 
+## Extension de livraison — Holding universelle (#64, 02/12/2026)
+
+La PR #9 demeure propriétaire du setup/packaging Windows et de la recette native ; #64 construit le serveur, le protocole et les services. Le passage à Holding universelle ne déclare pas les preuves NONRELEASE précédentes valides sur un nouveau candidat. Le dernier échec Doctor Atlas connu au SHA `08d9b042f600ed58523d4e4cce7b47eeb6a39cfa` reste un écart à diagnostiquer ; une édition documentaire ne le corrige pas. Aucune fusion/publication tant que les gates applicables ne sont pas démontrés. Ne pas supposer qu'une V1 locale préalable a été autorisée.
+
+### Lots de distribution à compléter (sans second installateur)
+
+- **REL-U01 — provenance et composition** : audit des pins et des 97 commits historiques au candidat précédent ; mapper #8 fermée/non fusionnée aux sources réelles issues de #11, préserver les exigences d'origine et adapter les vérificateurs de provenance uniquement avec tests négatifs. Recomposer avec les dépendances #64, #63 et les capacités retenues #60/#61 ; ne pas utiliser de SHA historique comme preuve actuelle. Les composants facultatifs absents ne bloquent pas les fonctions qui n'en dépendent pas.
+- **REL-U02 — installation worker** : même setup, choix disque, provisionnement GPU et droits minimaux, démarrage du worker selon consentement, arrêt propre, mise à jour/réparation/rollback et désinstallation sans perte de données. Appairage au serveur par credential distinct révocable hors Git et logs, aucune exposition d'un port entrant du PC ; réutiliser les mécanismes Windows existants.
+- **REL-U03 — parcours distant installé** : depuis un Windows propre, installer les binaires réels, appairer un vrai serveur, lancer un ordre depuis mobile, verrouiller l'iPhone, suivre l'état et récupérer le livrable après reconnexion. Réaliser aussi une mission hors Atlas et un projet sans dépôt ; Atlas conserve la preuve Doctor/Graphify applicable. Déconnecter/redémarrer PC et serveur, révoquer credential, arrêter et reprendre sans doublon. Le mode local après provisioning reste fonctionnel.
+- **REL-U04 — ressources et mise à jour** : tests vrai Ollama et GPU/CPU, plusieurs missions, saturation contrôlée, bascule de modèle si qualifiée ; budgets Windows existants, mesures VPS séparées ; compatibilité protocole et rollback worker/serveur, restauration des ordres et preuves, secrets absents des journaux/archives. Tester le setup distribué, pas seulement un checkout développeur.
+- **REL-U05 — clôture** : revue de chaque commit et du diff intégré, preuves de build/ACL/empreintes et installation, E2E autonome multi-lots et CI exacte-SHA ; vérifier résultat de #64 et #63 pour la version publiée, rapport des capacités réellement disponibles. Les gates mobiles/serveur n'effacent aucun gate Windows ou Atlas existant. Toute release exige autorisation et preuves complètes, signature revendiquée seulement si vérifiée.
+
+Les lots REL-U01…05 complètent les scénarios et gates ci-dessous, qui restent normatifs pour leur périmètre. Les tests de protocole et services sont développés dans #64, pas dupliqués dans #9 ; #9 vérifie leur fonctionnement avec les exécutables installés. Aucun coût d'hébergement ni abonnement IA autorisé par cette édition.
+
 ## Gate bloquant ajouté : paire runtime native et sécurité Windows
 
 Le contrôle `holding/release_evidence.py` refuse désormais de qualifier une
