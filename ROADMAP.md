@@ -1,4 +1,124 @@
-# Atlas Holding — ROADMAP CANONIQUE V0
+# Atlas Holding — ROADMAP CANONIQUE
+
+## Direction active — plateforme universelle multi-projets et multi-services (02/12/2026)
+
+**Contrat source : [#64](https://github.com/r9327/Atlas-Holding/issues/64).** Holding devient le point de pilotage permanent de projets de toute nature, Git ou non, depuis un téléphone ou un PC. Un petit serveur externe reçoit les ordres authentifiés et conserve leur état ; les workers autorisés, d'abord Windows et GPU local, exécutent les capacités disponibles. Dofus Atlas devient un profil spécialisé, non une condition de fonctionnement du noyau. Le parcours local hors ligne reste supporté après provisioning. L'utilisateur fixe les objectifs et délégations ; l'IA planifie, agit, vérifie et reprend sans GO répétitif dans ces limites.
+
+**État : plan d'évolution, pas une implémentation.** Référence d'audit `main@7813063b416ebaf945c0ededbfb8fdd448909a29`. L'état des cases anciennes n'est pas une preuve de livraison. Les 18 exigences F01–F18 d'Autonomie V2, les 47 HOPT de #62/#63, les 21 OSS / 8 lots #60 et les contrats natifs #9 restent traçables. Pas de nouveau moteur, registre parallèle ni duplication des règles d'un dépôt cible.
+
+### Registre actif et frontières
+
+| Propriétaire | Rôle | Dépendances et sortie |
+|---|---|---|
+| HUB / #64 | Identité, cycle de mission, services, protocole, serveur et UI distante | Lots HUB-01…08 ci-dessous ; réutilisation #20, #3, #11 et R&D existante |
+| [#63](https://github.com/r9327/Atlas-Holding/pull/63) / #62 | Performance, qualité IA, contexte, ressources, mesures, prévention des régressions | Baselines et garde-fous dès le socle ; résultats A/B après stabilisation ; 47 IDs préservés |
+| [#60](https://github.com/r9327/Atlas-Holding/pull/60) | Évaluation/adaptation des outils OSS | Préflight OS-L01 puis lots indépendants, seuls les outils justifiés sont adoptés ; pas de blocage global par les 21 candidats |
+| [#61](https://github.com/r9327/Atlas-Holding/pull/61) | llmfit facultatif, aide au choix de modèles par worker/service | Inventaire local, sélection et benchmarks canoniques ; intégration setup #9 si retenu |
+| [#9](https://github.com/r9327/Atlas-Holding/pull/9) | Installation, packaging, preuves Windows et release | REL-U01…05 ; validation de la composition finale, aucun contournement des preuves natives |
+
+Les quatre PR historiques sont en Draft. #1–#7, #11 et #20 sont fusionnées ; #8 est fermée sans fusion, son interface a été portée dans #11. #25/#26/#28–#32 sont fusionnées ; #27 est fermée sans fusion, correctifs de saisie/reprise repris par #32 selon son contrat. #38 et #39 sont fusionnées. F02/F09/F10 ont avancé via #48–#59 (hors #57 fermée sans fusion comme doublon). Vérifier la couverture restante sur les sources/tests au SHA courant, ne pas rouvrir ni recopier les branches anciennes. #9 reste nonrelease : la dernière preuve Doctor Atlas observée en échec ne devient pas PASS par cette évolution.
+
+### Lots universels — exigences stables et critères de réception
+
+#### HUB-01 — Identités, isolation et migration (P0 ; entrée : socle main)
+
+- [ ] HUB-01a : inventaire du moteur, registre de profils multiprojet #20, `ControlPlane.import_roadmap`, stockage et consommateurs ; distinguer code présent, profil de dépôt, projet logique et capacité effectivement exécutable. Réutiliser `project-profile/v1` et le registre existant, non un deuxième registre.
+- [ ] HUB-01b : projets distincts dans un même dépôt, projets multi-dépôts et projets sans Git ; identifiants stables, espaces de données/livrables, préférences et historique séparés ; profil Atlas conservé, règles du dépôt cible au SHA courant lorsqu'il existe. Contrat typé projet/mission/service/capacité/worker et permissions bornées par ressource.
+- [ ] HUB-01c : migration/version de schéma et sauvegarde réversible ; relecture de toutes les missions historiques sans perte, doublon ni élargissement de grants ; tests négatifs d'accès croisé, symlinks et chemins hors espace autorisé ; export/suppression explicites et sûrs.
+- [ ] HUB-01d : aligner `AGENTS.md`, `AI_ENTRYPOINT.md`, `ZERO_TRUST_RULES.md`, `docs/USER_AUTONOMY_PROFILE.md` et contrats directement consommateurs après audit de règles ; conserver leur autorité, pas de copie parallèle. Réconcilier F01–F18 avec le plan machine existant sans modifier une source hashée sans régénérer son plan.
+
+Sortie : deux projets isolés dont un hors Git, migration vérifiée, une mission non Atlas admissible et une mission Atlas conservant ses gates.
+
+#### HUB-02 — Exécution autonome persistante (P0 ; dépend HUB-01)
+
+- [ ] HUB-02a : réutiliser `holding/engine.py`, `state_store.py`, les contrats roadmap, replanification et recovery ; DAG, critères stables, révisions, priorité, tâches indépendantes, un écrivain par cible. Import exhaustif des roadmaps et diff ciblé si changement d'objectif.
+- [ ] HUB-02b : contexte compact par projet, sources/version, décisions vérifiées et résultats réutilisables ; lire intégralement les documents pertinents sans répétition des preuves fraîches ; checkpoint après résultats utiles, prochaine action exécutable, budget de contexte/outils et anti-boucle mesurés (#63). Ne pas arrêter à un commit ou un test réussi.
+- [ ] HUB-02c : état durable, IDs idempotents, tentatives bornées, changement de stratégie après stagnation, pause/reprise/annulation, séparation des blocages ; une panne ne remet pas les travaux vérifiés à zéro. Définir les frontières du journal d'exécution local et de l'autorité serveur avant transport ; pas de deuxième ordonnanceur métier.
+- [ ] HUB-02d : preuve par étape, artefacts sourcés, invalidation limitée aux dépendances affectées, clôture automatique lorsque critères satisfaits. Test de roadmap longue, changement de directive et échec injecté ; tâches indépendantes poursuivies et zéro GO routinier.
+
+Sortie : mission multi-lots rejouable, arrêt justifié et reprise vérifiée ; aucune réussite auto-déclarée.
+
+#### HUB-04 — Serveur externe et API durable (P0 ; dépend HUB-01/02)
+
+- [ ] HUB-04a : contrat API/worker versionné, authentification utilisateur et identité worker distincte ; autorisations serveur à chaque ressource, révocation, TLS, sessions sécurisées, protection CSRF si cookies, rate limits, validation des paramètres ; secrets hors prompts/Git/logs. Pas d'API shell générale.
+- [ ] HUB-04b : ordres acceptés persistants, clé idempotente, affectation/claim atomiques, lease avec expiration et fencing/version ; rejet d'un worker périmé, réconciliation des effets externes déjà commis avant retry, prévention des doubles mutations. Une seule autorité sur l'état ; aucune promesse exactement-une-fois pour un effet externe non transactionnel.
+- [ ] HUB-04c : stockage borné des messages, événements et artefacts par projet, permissions, quotas, rétention, sauvegarde/restauration testée et migrations compatibles ; suivi/annulation asynchrones. Redémarrage VPS sans perte d'ordre. Pas de secret dans les backups ou traces exportées.
+- [ ] HUB-04d : déploiement reproductible sur petit VPS sans GPU ni LLM lourd obligatoire, healthcheck, maintenance, observabilité et budget d'hébergement à autoriser séparément. Choix de stack/hébergeur fondé sur exigences et mesures ; pas de microservices, Redis ou cluster imposé.
+
+Sortie : API authentifiée, ordre durable, deux workers concurrents/lease expirée et restauration testés, aucune dépense implicite.
+
+#### HUB-05 — Worker local distant (P0 ; contrat HUB-04 stabilisé)
+
+- [ ] HUB-05a : connexion sortante authentifiée au serveur (aucun port entrant sur le PC), appairage explicite, identité révocable, heartbeat, version et capabilities ; un worker déconnecté n'est jamais affiché comme disponible. Ordres en attente si PC éteint ; réveil facultatif sous autorisation et matériel compatible.
+- [ ] HUB-05b : exécuter les tâches typées dans les worktrees/espaces autorisés, politique d'exécution existante, ressources et secrets minimaux ; checkpoint/local journal et fencing avant mutation ; aucune autorité déduite d'un prompt.
+- [ ] HUB-05c : crash moteur/Ollama, redémarrage Windows, réseau instable, expiration lease au milieu d'une opération et reprise après réconciliation ; préserver le mode local sans serveur après provisioning, conflits offline explicitement traités.
+- [ ] HUB-05d : limites CPU/RAM/VRAM/disque, annulation et arrêt des descendants, version de protocole et mise à jour/rollback sûrs ; installation intégrée par #9, pas de second setup.
+
+Sortie : vrai worker Windows connecté, ordre reçu/exécuté avec reprise démontrée ; serveur et PC indisponibles traités séparément.
+
+#### HUB-03 — Interface web/mobile (P0 ; contrat HUB-04 figé ; parallèle à HUB-05)
+
+- [ ] HUB-03a : web responsive installable si PWA supportée, authentification et navigation projets/services, chat/ordres/roadmaps, pièces jointes bornées, vue des résultats et décisions. Ne pas dépendre d'un fil ChatGPT.
+- [ ] HUB-03b : lecture de l'état serveur, suivi incrémental/paginé, statuts en attente/en cours/bloqué/vérifié, reconnexion avec curseur, reprise de consultation, pause/reprise/stop réellement exécutés ; pas de faux pourcentage ni succès optimiste.
+- [ ] HUB-03c : écran verrouillé, onglet fermé, téléphone hors réseau : ordre déjà accepté continue côté worker ; retour sur le même état, notification de fin ou décision nécessaire si canal autorisé et supporté. Pas de promesse de push iOS non vérifié.
+- [ ] HUB-03d : contrôles d'accès par projet, affichage de la provenance des preuves, téléchargement sûr des livrables, clavier/accessibilité et réseau lent ; maintenir Control Center local et ses protections.
+
+Sortie : vrai iPhone utilisable pour envoyer un ordre, verrouiller l'écran et récupérer le résultat sans garder le navigateur actif.
+
+#### HUB-06 — Routage intelligent IA/outils/ressources (P0 ; fondations HUB-01/02 ; raccordement HUB-05)
+
+- [ ] HUB-06a : réutiliser `model_selection.py`, inventaire, tool registry et politiques MCP. Sélection automatique par tâche/service/capacité, qualité mesurée, modèle et worker disponibles, budget contexte, RAM/VRAM et coût ; GPU local prioritaire, cloud optionnel et budget payé 0 € par défaut.
+- [ ] HUB-06b : planification équitable multi-projets, priorités et quotas, file bornée, un modèle lourd à la fois si nécessaire, parallélisme indépendant selon ressources et droits ; changement de modèle à checkpoint sûr. #61 fournit un avis matériel facultatif, non un second sélecteur.
+- [ ] HUB-06c : outils déclarés, prêts, autorisés et éprouvés distingués ; #60 évalue/adapte seulement les capacités justifiées ; #63 mesure qualité, contexte, overhead, latence, retries et longue durée. Aucun accès réseau ou dépense accordé par une sortie IA.
+- [ ] HUB-06d : tests sur plusieurs services et un matériel réel, modèle indisponible/OOM, context overflow, reprise compacte, échec de tool call, refus de faux PASS ; réutiliser la configuration saine avant nouveau téléchargement.
+
+Sortie : choix automatique prouvé, au moins deux missions de types différents, arbitrage de contention et fallback explicite sans coût implicite.
+
+#### HUB-07 — Services extensibles (P1 ; dépend HUB-01/02 ; qualification avec HUB-06)
+
+- [ ] HUB-07a : contrat d'adaptateur de service, paramètres validés, inputs/outputs typés, permissions, préflight, critères de preuve, annulation et reprise ; catalogue existant, aucun framework ou moteur d'agents parallèle.
+- [ ] HUB-07b : développement générique sur dépôts autorisés, Git et tests adaptés au dépôt, profil Atlas spécialisé Doctor/Graphify ; validation sur dépôt non Atlas, projet multi-dépôts sans fusion implicite.
+- [ ] HUB-07c : réutiliser R&D, recherche/documentaliste, simulations numériques/RC et mesures existantes ; projets hors Git, provenance/hypothèses/limitations, export des dossiers, révision interactive, résultats testables.
+- [ ] HUB-07d : ajouter capacités analyse de données, création documentaire et automatisation de processus selon besoins et moyens réels ; fichiers/livrables versionnés, tests adaptés, limites d'accès et effets externes explicites. Une capacité absente est INDISPONIBLE, non simulée comme livrée.
+- [ ] HUB-07e : extension future (nouveau langage, outil, modèle, domaine) via contrats/registry sans modifier le cycle métier ; essai d'un nouveau service isolé et contrôles négatifs de permissions.
+
+Sortie : au moins un service code hors Atlas et un service hors Git réellement vérifiés ; les autres services sont qualifiés individuellement, jamais annoncés universellement disponibles sans preuve.
+
+#### HUB-08 — Recette intégrée et livraison (P0 avant release ; dépend HUB-01…07)
+
+- [ ] HUB-08a : parcours mobile → VPS → vrai worker GPU Windows → résultat, écran verrouillé, trois lots autorisés sans relance, modification d'objectif, projet Git et hors Git ; vraie preuve de qualité, pas de mock seul.
+- [ ] HUB-08b : campagne ciblée de pannes : crash, coupure serveur/PC, expiration et concurrence leases, doublon d'ordre, token révoqué, annulation, isolement inter-projets, restauration et upgrade protocole. Aucun état faux ni perte.
+- [ ] HUB-08c : #63 mesure A/B, succès, temps utile/setup/tests/attente, répétitions, tokens, appels, RAM/VRAM/CPU/IO et coûts séparés serveur/PC ; sessions multi-heures mesurées, pas de durée garantie. Respect des budgets Windows existants ; seuils VPS/web après baseline.
+- [ ] HUB-08d : #9 reprend packaging, pins et REL-U01…05, tests natifs d'installation et mise à jour, provenance des binaires et gates de distribution ; pilote nonrelease distinct d'une release publique. Ne pas supprimer le gate Atlas pour masquer un échec.
+- [ ] HUB-08e : inventaire exhaustif exigence → lot → preuve, audit de chaque commit et diff final, tests ciblés puis CI finale au SHA exact, vraie recette serveur/mobile/Windows et autorisations de publication. Les statuts CODE_DONE / VALIDATED / CERTIFIED restent séparés.
+
+Sortie : version complète certifiée seulement quand toutes les exigences applicables sont prouvées et les décisions non déléguées résolues. Un MVP utilisable peut être testé en nonrelease sans prétendre livrer tous les services.
+
+### Rattachement de l'Autonomie V2 (IDs d'origine conservés)
+
+| Capacité | Lot propriétaire / coordination |
+|---|---|
+| F01, F15 | HUB-01/02 : conversation et décisions par projet |
+| F02 | HUB-01/06 : préflight existant #48/#49/#51, étendu aux workers/services |
+| F03, F08 | HUB-03 : suivi réel et notifications ; moteur produit les événements |
+| F04, F06, F13, F17 | HUB-02/06 : stagnation, sandbox, régression et replay ; #60/#63 pour méthodes/mesures |
+| F05, F16 | HUB-02/04/05 : rollback, reprise et arrêt d'un travail obsolète |
+| F07, F18 | HUB-02 : mémoire vérifiée et réemploi ; #63 pour cache/contexte, #60 pour outils optionnels |
+| F09, F11 | HUB-02 : critères traçables et livraisons ; conserver #50 |
+| F10 | HUB-01/07 : réutilisation et consommateurs existants ; conserver #52–#59 hors doublon #57 |
+| F12 | HUB-02/07 : dépendances PR, synchronisation et preuves du dépôt |
+| F14 | HUB-05/06 : environnement et réparation autorisée ; #9 setup, #61 advisor facultatif |
+
+Le tableau associe les responsabilités, non des états DONE. Chaque F-ID garde son contrat et sa preuve d'origine. Les changements de roadmap et leurs dépendances se font selon le contrat machine existant.
+
+### Ordre de réalisation
+
+HUB-01 → HUB-02 → HUB-04 (contrat) → HUB-05 et HUB-03 en parallèle si indépendants → première recette distante ; HUB-06 et premiers services HUB-07 avancent après stabilisation de leurs contrats et se raccordent avant HUB-08. #63 (baselines/garde-fous), OS-L01 et #61 (si utile) peuvent progresser en parallèle sur owners distincts. Aucune dépendance artificielle à l'adoption de tous les OSS. La distribution #9 se compose avec la version réellement livrée, après les preuves nécessaires ; un choix éventuel de V1 locale avant la version universelle reste distinct et non autorisé par cette roadmap.
+
+## V0 — historique et exigences de base conservées
+
+Les sections V0 suivantes décrivent le parcours initial et les critères historiques, **pas l'état courant des PR ni une obligation de limiter Holding à Dof-Atlas**. En cas de divergence de périmètre, la direction active et les lots ci-dessus gouvernent la planification, sans abaisser les exigences de sécurité, autonomie, offline ou preuve native. Les nouvelles règles doivent être implémentées et vérifiées, pas déduites d'une mise à jour documentaire.
+
 
 **Source de vérité du projet Holding**. Objectif utilisateur : depuis une GitHub Release, télécharger `AtlasHoldingSetup.exe`, double-cliquer, choisir un disque, laisser le setup inspecter / installer / configurer les outils locaux puis piloter des agents IA et plugins via un Control Center Windows. La Holding doit importer toute une roadmap de développement et travailler hors ligne avec reprise fiable, puis contre-expertiser et synchroniser quand Internet revient.
 
