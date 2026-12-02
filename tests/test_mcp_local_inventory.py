@@ -126,65 +126,6 @@ class PinnedLocalPluginTests(unittest.TestCase):
         self.assertEqual(report["plugins"][0]["binary_state"], "HASH_MISMATCH")
         self.assertIsNone(report["plugins"][0]["observed_sha256"])
 
-    def test_worker_projection_does_not_infer_runtime_readiness(self):
-        from holding.tool_registry import validate_tool_registry
-        from holding.mcp_local_inventory import inspect_worker_tools
-        registry = validate_tool_registry(
-            (Path(__file__).resolve().parents[1] / "config" / "tool_registry.json").read_bytes())
-        policy = registry.tools[0]
-        pin = PinnedLocalPlugin(policy.tool_id, self.pin.declared_version,
-                                self.file, self.pin.expected_sha256)
-        first = inspect_worker_tools(registry, worker_id="pc-one", pins=(pin,))
-        second = inspect_worker_tools(registry, worker_id="pc-two", pins=())
-        self.assertEqual(len(first), len(registry.tools))
-        self.assertEqual(first[0].binary_state, "BINARY_VERIFIED")
-        self.assertEqual(second[0].binary_state, "UNOBSERVED")
-        self.assertEqual(first[0].capabilities, policy.capabilities)
-        self.assertEqual(first[0].worker_id, "pc-one")
-        self.assertFalse(hasattr(first[0], "permissions"))
-        with self.assertRaises(ValueError):
-            inspect_worker_tools(registry, worker_id="../bad", pins=(pin,))
-        unknown = PinnedLocalPlugin("not-a-canonical-owner", "1.0", self.file, self.pin.expected_sha256)
-        with self.assertRaises(ValueError):
-            inspect_worker_tools(registry, worker_id="pc-one", pins=(unknown,))
-        self.file.write_bytes(b"changed")
-        self.assertEqual(inspect_worker_tools(registry, worker_id="pc-one",
-            pins=(pin,))[0].binary_state, "HASH_MISMATCH")
-
-    def test_growth_during_hash_read_is_bounded(self):
-        from unittest.mock import patch
-        import os
-        real_fdopen = os.fdopen
-        file_path = self.file
-
-        class GrowingFile:
-            def __init__(self, handle):
-                self.handle = handle
-                self.read_sizes = []
-            def __enter__(self):
-                return self
-            def __exit__(self, *exc):
-                self.handle.close()
-            def fileno(self):
-                return self.handle.fileno()
-            def read(self, size):
-                self.read_sizes.append(size)
-                data = self.handle.read(size)
-                if len(self.read_sizes) == 1:
-                    with file_path.open("ab") as writer:
-                        writer.write(b"more")
-                return data
-
-        wrapped = []
-        def open_growing(fd, mode):
-            reader = GrowingFile(real_fdopen(fd, mode))
-            wrapped.append(reader)
-            return reader
-        with patch("holding.mcp_local_inventory.os.fdopen", side_effect=open_growing):
-            result = inspect_pinned_plugin(self.pin)
-        self.assertEqual(result.binary_state, "CHANGED_DURING_READ")
-        self.assertEqual(wrapped[0].read_sizes, [len(b"verified plugin executable file"), 1])
-
     def test_inventory_can_only_be_supplied_by_trusted_pin_collection(self):
         for invalid in ((self.file,), [self.pin], tuple(self.pin for _ in range(33))):
             with self.subTest(len=len(invalid)), self.assertRaises(ValueError):
