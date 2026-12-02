@@ -64,6 +64,33 @@ class ControlPlane:
             source=source, trusted_importer=self.import_roadmap,
             project_name=scope.profile.name, runtime_profile_digest=scope.digest)
 
+    def import_project_documents(self, *, id_field: str = "id",
+                                 max_files: int = 2000, max_total_bytes: int = 256 * 1024 * 1024):
+        """Operator-invoked offline service, restricted to a local project's own folders.
+
+        This does not claim or certify a Git mission. A cancelled or failed batch
+        may leave already verified immutable exports for idempotent retry.
+        """
+        from .document_folder import import_document_folder
+        from .project_registry import _registry_lock
+        from .state_store import StoreError
+        scope, registry = self._project_scope, self._project_registry
+        if scope is None or registry is None or scope.profile.kind != "local":
+            raise StoreError("Document service requires an explicit local project")
+        # Revalidate paths and identity before doing any filesystem work.
+        scope = registry.open_scope(scope.profile.name, expected_digest=scope.digest)
+        with _registry_lock(scope.root):
+            if self.store.background_suspended():
+                raise StoreError("Project is paused or stopped")
+            result = import_document_folder(
+                scope.workspace, scope.artifacts, id_field=id_field,
+                max_files=max_files, max_total_bytes=max_total_bytes,
+                should_stop=self.store.background_suspended)
+            with self.store._transaction():
+                self.store._event(None, "DOCUMENT_BATCH_EXPORTED",
+                                  f"created:{result.created} reused:{result.reused} bytes:{result.output_bytes}")
+            return result
+
     def close(self) -> None:
         self.store.close()
 

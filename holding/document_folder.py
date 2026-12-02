@@ -13,7 +13,9 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import stat
 import sys
+from typing import Callable
 
 from .document_csv import ingest_csv_records
 from .document_exchange import export_document_batch
@@ -59,11 +61,27 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def _linked(info: os.stat_result) -> bool:
+    return bool(stat.S_ISLNK(info.st_mode) or
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _regular_size(path: Path) -> int:
+    info = path.lstat()
+    if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise DocumentFolderError("unsafe source/output: symlinks, reparse points and hard links prohibited")
+    return info.st_size
+
+
 def _matches_saved(path: Path, fresh: bytes) -> bool:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_DOCUMENT_BYTES:
+    if _regular_size(path) > MAX_DOCUMENT_BYTES:
         raise DocumentFolderError("unsafe or oversized existing output")
     try:
-        old = json.loads(path.read_bytes(), object_pairs_hook=_unique_pairs)
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_DOCUMENT_BYTES + 1)
+        if len(raw) > MAX_DOCUMENT_BYTES:
+            raise DocumentFolderError("oversized existing output")
+        old = json.loads(raw, object_pairs_hook=_unique_pairs)
         new = json.loads(fresh)
     except (ValueError, UnicodeError, TypeError, RecursionError) as exc:
         raise DocumentFolderError("invalid saved exchange") from exc
@@ -87,6 +105,7 @@ def import_document_folder(
     max_files: int = _MAX_FILES,
     max_total_bytes: int = _MAX_TOTAL_BYTES,
     collected_at: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> FolderImport:
     """Process up to max_files tabular documents, one at a time.
 
@@ -100,9 +119,18 @@ def import_document_folder(
             or type(max_total_bytes) is not int
             or not 1 <= max_total_bytes <= 2 * 1024 * 1024 * 1024):
         raise DocumentFolderError("invalid batch configuration")
-    if input_dir.is_symlink() or not input_dir.is_dir():
+    if should_stop is not None and not callable(should_stop):
+        raise DocumentFolderError("invalid cancellation check")
+
+    def check_stop() -> None:
+        if should_stop is not None and should_stop():
+            raise DocumentFolderError("document import stopped at safe boundary")
+
+    check_stop()
+    if not input_dir.is_dir() or _linked(input_dir.lstat()):
         raise DocumentFolderError("input must be an existing non-symlink directory")
-    if output_dir.is_symlink() or (output_dir.exists() and not output_dir.is_dir()):
+    if output_dir.is_symlink() or (output_dir.exists() and
+            (not output_dir.is_dir() or _linked(output_dir.lstat()))):
         raise DocumentFolderError("unsafe output directory")
     if input_dir.resolve() == output_dir.resolve():
         raise DocumentFolderError("input and output directories must differ")
@@ -118,13 +146,17 @@ def import_document_folder(
             scanned += 1
             if scanned > _MAX_SCANNED:
                 raise DocumentFolderError("too many input directory entries")
+            check_stop()
             file_path = Path(entry.path)
-            if file_path.is_symlink():
-                raise DocumentFolderError("source symlinks are prohibited")
-            if not entry.is_file(follow_symlinks=False):
+            info = entry.stat(follow_symlinks=False)
+            if _linked(info):
+                raise DocumentFolderError("source symlinks and reparse points are prohibited")
+            if not stat.S_ISREG(info.st_mode):
                 continue
             if file_path.suffix.lower() not in _FORMATS:
                 continue
+            if info.st_nlink != 1:
+                raise DocumentFolderError("source hard links are prohibited")
             name_key = file_path.name.casefold()
             if name_key in names:
                 raise DocumentFolderError("case-colliding source filenames")
@@ -136,28 +168,28 @@ def import_document_folder(
     # Reject an excessive batch before creating ANY exported documents.
     projected_bytes = 0
     for candidate in selected:
-        if candidate.is_symlink() or not candidate.is_file():
-            raise DocumentFolderError("source changed during batch")
-        size = candidate.stat().st_size
+        check_stop()
+        size = _regular_size(candidate)
         if size > MAX_DOCUMENT_BYTES:
             raise DocumentFolderError("source exceeds 8 MiB")
         projected_bytes += size
         if projected_bytes > max_total_bytes:
             raise DocumentFolderError("batch exceeds total byte budget")
+    check_stop()
     output_dir.mkdir(parents=True, exist_ok=True)
-    if output_dir.is_symlink():
+    if _linked(output_dir.lstat()) or not output_dir.is_dir():
         raise DocumentFolderError("unsafe output directory")
 
     created = reused = input_bytes = output_bytes = 0
     for source in selected:
-        if source.is_symlink() or not source.is_file():
-            raise DocumentFolderError("source changed during batch")
-        if source.stat().st_size > MAX_DOCUMENT_BYTES:
+        check_stop()
+        size = _regular_size(source)
+        if size > MAX_DOCUMENT_BYTES:
             raise DocumentFolderError("source exceeds 8 MiB")
-        size = source.stat().st_size
         if input_bytes + size > max_total_bytes:
             raise DocumentFolderError("batch exceeds total byte budget")
-        raw = source.read_bytes()
+        with source.open("rb") as stream:
+            raw = stream.read(min(MAX_DOCUMENT_BYTES, max_total_bytes - input_bytes) + 1)
         if len(raw) > MAX_DOCUMENT_BYTES or input_bytes + len(raw) > max_total_bytes:
             raise DocumentFolderError("source exceeds batch byte budget")
         ext = source.suffix.lower()
@@ -171,6 +203,7 @@ def import_document_folder(
             wire = export_document_batch(batch)
         except DocumentIntakeError as exc:
             raise DocumentFolderError("invalid source: " + source.name) from exc
+        check_stop()
         target = output_dir / (source.name + ".batch.json")
         input_bytes += len(raw)
         output_bytes += len(wire)

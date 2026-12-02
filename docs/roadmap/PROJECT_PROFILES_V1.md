@@ -50,7 +50,15 @@ et ses opérations à l'identité de cette base plutôt qu'à la sélection
 globale. Le contrôle canonique du DAG ne le valide plus deux fois pour un
 même import (HOPT-003/032 : réduction déterministe d'un appel de validation,
 sans prétendre à un gain temporel mesuré). Le moteur, les autres consommateurs de SQLite et les
-services hors Git ne sont pas encore raccordés à ce point d'entrée.
+services hors Git autonomes ne sont pas encore raccordés à ce point d'entrée.
+Premier service hors Git invoqué explicitement par l'opérateur :
+`project_registry_cli --root PATH import-documents NAME --expected-digest SHA256`.
+Réutilise le Documentaliste existant sur `workspace/` vers `artifacts/`,
+avec limites de taille/nombre, annulation aux frontières des fichiers,
+refus des liens croisés et journal SQLite de la collection. Les exports
+immutables sont vérifiés puis réutilisés lors d'un retry. Aucun réseau,
+grant Git, modèle ni certification de mission ; l'intégration à l'ordonnanceur
+reste à faire.
 La préparation de migration utilise `holding/migrations.py` et le backup SQLite
 existant : `project_registry_cli --root PATH prepare-migration NAME
 --expected-digest SHA256 --snapshot PATH --snapshot-digest SHA256`.

@@ -31,6 +31,12 @@ def main(argv: list[str] | None = None) -> int:
     scope = actions.add_parser("scope", help="reserve or reopen an isolated local data space")
     scope.add_argument("name")
     scope.add_argument("--expected-digest", required=True)
+    documents = actions.add_parser("import-documents", help="explicit local document batch")
+    documents.add_argument("name")
+    documents.add_argument("--expected-digest", required=True)
+    documents.add_argument("--id-field", default="id")
+    documents.add_argument("--max-files", type=int, default=2000)
+    documents.add_argument("--max-bytes", type=int, default=256 * 1024 * 1024)
     backup = actions.add_parser("snapshot-legacy", help="backup a stopped legacy database")
     backup.add_argument("name")
     backup.add_argument("--expected-digest", required=True)
@@ -90,6 +96,18 @@ def main(argv: list[str] | None = None) -> int:
                    "kind": result.profile.kind, "digest": result.digest,
                    "database": str(result.database), "workspace": str(result.workspace),
                    "artifacts": str(result.artifacts), "execution_performed": False}
+        elif args.action == "import-documents":
+            from dataclasses import asdict
+            from .control import ControlPlane
+            from .state_store import StoreError
+            try:
+                with ControlPlane.for_project(registry, args.name, expected_digest=args.expected_digest) as control:
+                    result = control.import_project_documents(
+                        id_field=args.id_field, max_files=args.max_files, max_total_bytes=args.max_bytes)
+            except StoreError as exc:
+                raise ProjectRegistryError(str(exc)) from exc
+            out = {"status": "EXPORTED", "project": args.name, "profile_digest": args.expected_digest,
+                   "mission_certified": False, **asdict(result)}
         elif args.action == "snapshot-legacy":
             from .migrations import snapshot_stopped_project
             from .state_store import StoreError

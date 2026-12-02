@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,9 @@ import tempfile
 import unittest
 
 from holding.document_folder import DocumentFolderError, import_document_folder
+from holding.control import ControlPlane
+from holding.project_registry import ProjectRegistry
+from holding.state_store import StoreError
 
 STAMP1 = "2026-10-23T18:00:00Z"
 STAMP2 = "2026-10-23T19:00:00Z"
@@ -158,6 +162,74 @@ class FolderTests(unittest.TestCase):
             import_document_folder(self.inputs, self.inputs)
         with self.assertRaises(DocumentFolderError):
             self.run_batch(max_total_bytes=True)
+
+class ScopedDocumentTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.registry = ProjectRegistry(self.root / "registry")
+        self.a, self.b = [
+            self.registry.register(json.dumps({
+                "schema": "project-profile/v2", "kind": "local",
+                "name": name, "workspace_dir": name + "-data"}))
+            for name in ("local-one", "local-two")]
+        self.sa, self.sb = [
+            self.registry.open_scope(e.profile.name, expected_digest=e.digest)
+            for e in (self.a, self.b)]
+
+    def control(self, entry):
+        return ControlPlane.for_project(self.registry, entry.profile.name, expected_digest=entry.digest)
+
+    def test_real_local_service_isolated_and_replayable(self):
+        (self.sa.workspace / "data.csv").write_text("id,value\n001,alpha\n", encoding="utf-8")
+        (self.sb.workspace / "data.csv").write_text("id,value\n001,beta\n", encoding="utf-8")
+        self.registry.select(self.b.profile.name, expected_digest=self.b.digest)
+        with self.control(self.a) as first, self.control(self.b) as second:
+            self.assertEqual(first.import_project_documents().created, 1)
+            self.assertEqual(list(self.sb.artifacts.iterdir()), [])
+            self.assertEqual(second.import_project_documents().created, 1)
+            one = self.sa.artifacts / "data.csv.batch.json"
+            two = self.sb.artifacts / "data.csv.batch.json"
+            self.assertNotEqual(one.read_bytes(), two.read_bytes())
+            self.assertEqual(first.import_project_documents().reused, 1)
+            self.assertEqual(first.store.missions(), ())
+            self.assertEqual(first.store._grants(), ())
+            self.assertEqual(second.store.db.execute(
+                "SELECT COUNT(*) FROM events WHERE event='DOCUMENT_BATCH_EXPORTED'").fetchone()[0], 1)
+        self.assertEqual(self.registry.selected().digest, self.b.digest)
+
+    def test_pause_blocks_local_service(self):
+        (self.sa.workspace / "data.json").write_text('[{"id":1}]')
+        with self.control(self.a) as control:
+            control.pause()
+            with self.assertRaisesRegex(StoreError, "paused or stopped"):
+                control.import_project_documents()
+            self.assertEqual(list(self.sa.artifacts.iterdir()), [])
+
+    def test_cross_project_hard_link_is_refused(self):
+        foreign = self.sb.workspace / "secret.json"
+        foreign.write_text('[{"id":1}]')
+        try:
+            os.link(foreign, self.sa.workspace / "alias.json")
+        except (OSError, NotImplementedError):
+            self.skipTest("hard links unavailable")
+        with self.control(self.a) as control:
+            with self.assertRaisesRegex(DocumentFolderError, "hard links"):
+                control.import_project_documents()
+        self.assertEqual(list(self.sa.artifacts.iterdir()), [])
+
+    def test_cancellation_keeps_completed_exports_and_retry_is_idempotent(self):
+        for name in ("one", "two"):
+            (self.sa.workspace / (name + ".json")).write_text('[{"id":1}]')
+        with self.assertRaisesRegex(DocumentFolderError, "stopped at safe boundary"):
+            import_document_folder(
+                self.sa.workspace, self.sa.artifacts,
+                should_stop=lambda: bool(list(self.sa.artifacts.glob("*.batch.json"))))
+        self.assertEqual(len(list(self.sa.artifacts.glob("*.batch.json"))), 1)
+        with self.control(self.a) as control:
+            report = control.import_project_documents()
+            self.assertEqual((report.created, report.reused), (1, 1))
 
 
 if __name__ == "__main__":
