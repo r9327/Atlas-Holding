@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from holding.project_mission_gate import (
     ProjectMissionGateError, import_verified_project_missions,
@@ -252,6 +253,41 @@ class ProjectMissionGateTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "transaction refused"):
             self.invoke(trusted_importer=blocked)
         self.assertFalse(self.calls)
+
+    def test_scoped_verified_import_does_not_follow_ui_selection(self):
+        from holding.control import ControlPlane
+        second = self.registry.register(json.dumps(dict(
+            PROFILE, name="atlas-other", branch="feat/other", checkout_dir="other-worktree")))
+        self.registry.select(second.profile.name, expected_digest=second.digest)
+        with ControlPlane.for_project(self.registry, self.entry.profile.name,
+                                      expected_digest=self.entry.digest) as first:
+            with ControlPlane.for_project(self.registry, second.profile.name,
+                                          expected_digest=second.digest) as other:
+                result = first.import_verified_plan(
+                    json.dumps(self.roadmap).encode(), json.dumps(self.missions),
+                    expected_snapshot_sha=SHA, expected_source_digest=DIGEST,
+                    source="trusted:scoped")
+                self.assertEqual(result.added, ("lot-1", "lot-2"))
+                self.assertEqual(other.store.missions(), ())
+                self.assertEqual(self.registry.selected().digest, second.digest)
+                replay = first.import_verified_plan(
+                    json.dumps(self.roadmap).encode(), json.dumps(self.missions),
+                    expected_snapshot_sha=SHA, expected_source_digest=DIGEST,
+                    source="trusted:scoped")
+                self.assertEqual(replay.added, ())
+                self.assertEqual(replay.version, result.version)
+
+    def test_named_gate_rejects_runtime_identity_mismatch(self):
+        with self.assertRaisesRegex(ProjectMissionGateError, "runtime project identity"):
+            self.invoke(project_name=self.entry.profile.name, runtime_profile_digest="f" * 64)
+        self.assertEqual(self.calls, [])
+
+    def test_planner_payload_validated_once_per_import(self):
+        from holding import project_plan_binding
+        with patch.object(project_plan_binding, "validate_roadmap_plan",
+                          wraps=project_plan_binding.validate_roadmap_plan) as validate:
+            self.invoke()
+            self.assertEqual(validate.call_count, 1)
 
 
 if __name__ == "__main__":

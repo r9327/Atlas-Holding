@@ -31,6 +31,8 @@ class ControlPlane:
     def __init__(self, path: str | Path, *, _project_scope: ProjectScope | None = None):
         self.store = (StateStore(path) if _project_scope is None else
                       StateStore(path, _project_scope=_project_scope))
+        self._project_scope = _project_scope
+        self._project_registry: ProjectRegistry | None = None
 
     @classmethod
     def for_project(cls, registry: ProjectRegistry, name: str, *, expected_digest: str) -> ControlPlane:
@@ -39,7 +41,28 @@ class ControlPlane:
         if not isinstance(registry, ProjectRegistry):
             raise ValueError("trusted project registry required")
         scope = registry.open_scope(name, expected_digest=expected_digest)
-        return cls(scope.database, _project_scope=scope)
+        control = cls(scope.database, _project_scope=scope)
+        control._project_registry = registry
+        return control
+
+    def import_verified_plan(self, planner_bytes: bytes, operations_text: str, *,
+                             expected_snapshot_sha: str, expected_source_digest: str,
+                             source: str):
+        """Use the existing planner gate against this exact project database."""
+        from .project_mission_gate import import_verified_project_missions
+        from .state_store import StoreError
+        scope = self._project_scope
+        registry = self._project_registry
+        if scope is None or registry is None or scope.profile.repository is None:
+            raise StoreError("Verified Git plan requires an explicit Git project scope")
+        return import_verified_project_missions(
+            registry, planner_bytes, operations_text,
+            expected_profile_digest=scope.digest,
+            expected_snapshot_sha=expected_snapshot_sha,
+            expected_source_digest=expected_source_digest,
+            runtime_repository=scope.profile.repository,
+            source=source, trusted_importer=self.import_roadmap,
+            project_name=scope.profile.name, runtime_profile_digest=scope.digest)
 
     def close(self) -> None:
         self.store.close()

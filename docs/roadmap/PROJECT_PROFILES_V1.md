@@ -45,7 +45,11 @@ d'un autre projet est refusée ; le chemin historique sans scope ne peut pas
 ouvrir une base liée. Les imports, amendements, directions et grants Git
 sont bornés au dépôt exact du profil. Deux projets Git de même dépôt ont
 des bases et IDs de mission indépendants ; un profil local n'obtient pas
-de droits Git. Le moteur, les autres consommateurs de SQLite et les
+de droits Git. `ControlPlane.import_verified_plan` associe le plan exact-SHA
+et ses opérations à l'identité de cette base plutôt qu'à la sélection
+globale. Le contrôle canonique du DAG ne le valide plus deux fois pour un
+même import (HOPT-003/032 : réduction déterministe d'un appel de validation,
+sans prétendre à un gain temporel mesuré). Le moteur, les autres consommateurs de SQLite et les
 services hors Git ne sont pas encore raccordés à ce point d'entrée.
 La migration des anciennes missions reste explicite et à implémenter ;
 aucune installation ni preuve existante n'est déplacée automatiquement.
