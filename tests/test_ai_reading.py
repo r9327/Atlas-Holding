@@ -176,7 +176,7 @@ class ReadingInventoryTests(unittest.TestCase):
 
     def test_bootstrap_budget_does_not_truncate_scope_or_rules(self):
         # Unresolved long paths are data, not a way to narrow authority.
-        for count, expected in ((3500, "ABOVE_TARGET"), (6000, "ALERT")):
+        for count, expected in ((2500, "ABOVE_TARGET"), (6000, "ALERT")):
             with self.subTest(count=count):
                 path = "unknown/" + "x" * count
                 result = inventory(self.root, self.sha, "read_only", (path,),
@@ -396,6 +396,25 @@ class ReadingInventoryTests(unittest.TestCase):
                          ["# Lot", "## Critères", "## Critères"])
         self.assertNotEqual(doc["sections"][1]["sha256"], doc["sections"][2]["sha256"])
         self.assertNotIn("contract_texts", report)
+
+    def test_bootstrap_distinguishes_active_entry_from_preview(self):
+        self.write("AGENTS.md", "règle\n" * 1700)
+        sha = self.commit()
+        report = inventory(self.root, sha, "read_only", ("AGENTS.md",),
+                           bootstrap=True, provider="claude", previous_sha=self.sha)
+        preview = report["bootstrap"]
+        self.assertEqual(preview["budget"], "WITHIN_TARGET")
+        self.assertEqual(preview["active_entry_budget"], "ALERT")
+        self.assertEqual(preview["active_agents_characters"], 10200)
+        self.assertEqual(preview["active_agents_utf8_bytes"], 11900)
+        self.assertEqual(preview["preview_plus_active_agents_and_declared_entry_characters"],
+                         preview["preview_characters"] + 10200 + 6)
+        self.assertEqual(preview["preview_plus_active_agents_and_declared_entry_utf8_bytes"],
+                         preview["preview_utf8_bytes"] + 11900 + 7)
+        self.assertIn(self.sha, preview["text"])
+        self.assertIn("Aucune lecture, permission ni preuve transférée", preview["text"])
+        self.assertEqual(preview["provider_injection"], "NOT_OBSERVED")
+        self.assertTrue(preview["active_entry_budget_reason"])
 
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):

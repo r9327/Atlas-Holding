@@ -82,3 +82,10 @@ observé. Ce hash n'est pas une signature ni un reçu d'autorisation.
 La couverture, la lecture par l'agent et le contexte d'autorisation ne
 sont pas vérifiés; préflight runtime NOT_RUN, mutation_authorized false.
 Aucun contrôle existant n'est remplacé, aucun fichier de preuve n'est écrit.
+
+Le bootstrap rappelle les interdits essentiels sans remplacer les contrats.
+Si une comparaison est demandée, il rappelle le SHA précédent sans transfert
+de preuve. Les mesures distinguent désormais le candidat compact et le
+scénario statique qui additionne aussi l'AGENTS.md actif :
+`active_entry_budget` ne peut pas être confondu avec le seul budget du texte
+prévisualisé. Même ce scénario ne prouve pas l'injection réelle du fournisseur.
