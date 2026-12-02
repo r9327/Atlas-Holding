@@ -12,7 +12,8 @@ import re
 import time
 from typing import Any
 
-from .autonomy import Mission, KNOWN_OPERATIONS, choose_next
+from .autonomy import Mission, KNOWN_OPERATIONS, LOCAL_OPERATIONS, choose_next
+from .local_service import parse_local_document_roadmap, validate_document_parameters
 from .state_store import StateStore, StoreError
 from .schema import ROADMAP_SCHEMA, apply_schema
 
@@ -63,21 +64,23 @@ def _document(raw: str) -> dict[str, Any]:
 
 
 def _parse_missions(doc: dict[str, Any], *,
-                    allow_external_dependencies: bool = False) -> tuple[tuple[Mission, ...], dict[str, str]]:
+                    allow_external_dependencies: bool = False,
+                    local: bool = False) -> tuple[tuple[Mission, ...], dict[str, str]]:
     jobs = []
     specifications: dict[str, str] = {}
     for item in doc['missions']:
-        if not isinstance(item, dict) or not {'id', 'operation', 'acceptance'} <= item.keys() or set(item) - {
-            'id', 'operation', 'acceptance', 'depends_on', 'priority', 'external_required',
-            'product_decision_required',
-        }:
+        fields = {'id', 'operation', 'acceptance', 'depends_on', 'priority',
+                  'external_required', 'product_decision_required'}
+        if local:
+            fields.add("parameters")
+        if not isinstance(item, dict) or not {'id', 'operation', 'acceptance'} <= item.keys() or set(item) - fields:
             raise StoreError('Every mission needs id, operation, acceptance and recognized fields')
         mid, op, acceptance = item['id'], item['operation'], item['acceptance']
         deps = item.get('depends_on', [])
         priority = item.get('priority', 0)
         if not isinstance(mid, str) or not _ID.fullmatch(mid) or mid in specifications:
             raise StoreError('Duplicate or unsafe mission id')
-        if not isinstance(op, str) or op not in KNOWN_OPERATIONS:
+        if not isinstance(op, str) or op not in (LOCAL_OPERATIONS if local else KNOWN_OPERATIONS):
             raise StoreError('Unknown or forbidden operation')
         if (not isinstance(acceptance, list) or not acceptance or
             any(not isinstance(a, str) or not a.strip() for a in acceptance)):
@@ -91,6 +94,15 @@ def _parse_missions(doc: dict[str, Any], *,
             raise StoreError('Invalid flags')
         normalized = dict(item, depends_on=deps, priority=priority,
                           external_required=flags[0], product_decision_required=flags[1])
+        if local:
+            from .local_service import DOCUMENT_ACCEPTANCE, LocalServiceError, validate_local_mission_id
+            try:
+                validate_local_mission_id(mid)
+                if acceptance != [DOCUMENT_ACCEPTANCE] or flags[0]:
+                    raise LocalServiceError("Local service requires its typed acceptance contract and no network")
+                normalized["parameters"] = validate_document_parameters(item.get("parameters"))
+            except LocalServiceError as exc:
+                raise StoreError(str(exc)) from exc
         # Persist the user-provided project direction with each immutable
         # mission contract. No schema migration or mutable prompt file needed.
         if 'project_goal' in doc:
@@ -129,9 +141,18 @@ class RoadmapImporter:
                 raise StoreError('Roadmap UTF-8 input exceeds 2 MiB')
         except UnicodeError as exc:
             raise StoreError('Roadmap contains invalid Unicode') from exc
-        doc = _document(raw)
-        self.store.require_project_repository(doc["repo"])
-        jobs, specs = _parse_missions(doc)
+        if self.store.local_resource is None:
+            doc = _document(raw)
+            self.store.require_project_repository(doc["repo"])
+            local = False
+        else:
+            from .local_service import LocalServiceError
+            try:
+                doc = parse_local_document_roadmap(raw, self.store.local_resource)
+            except LocalServiceError as exc:
+                raise StoreError(str(exc)) from exc
+            local = True
+        jobs, specs = _parse_missions(doc, local=local)
         canonical = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
         digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
         with self.store._transaction():

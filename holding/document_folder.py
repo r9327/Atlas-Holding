@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,7 @@ class FolderImport:
     reused: int
     input_bytes: int
     output_bytes: int
+    export_digests: tuple[tuple[str, str], ...] = ()
 
 
 def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -73,7 +75,7 @@ def _regular_size(path: Path) -> int:
     return info.st_size
 
 
-def _matches_saved(path: Path, fresh: bytes) -> bool:
+def _matched_digest(path: Path, fresh: bytes) -> str | None:
     if _regular_size(path) > MAX_DOCUMENT_BYTES:
         raise DocumentFolderError("unsafe or oversized existing output")
     try:
@@ -94,7 +96,7 @@ def _matches_saved(path: Path, fresh: bytes) -> bool:
     # Timestamp records the FIRST successful import. A later identical import
     # must not change or silently reset the provenance timestamp.
     new["collected_at"] = old["collected_at"]
-    return old == new
+    return hashlib.sha256(raw).hexdigest() if old == new else None
 
 
 def import_document_folder(
@@ -106,6 +108,7 @@ def import_document_folder(
     max_total_bytes: int = _MAX_TOTAL_BYTES,
     collected_at: str | None = None,
     should_stop: Callable[[], bool] | None = None,
+    expected_sources: dict[str, str] | None = None,
 ) -> FolderImport:
     """Process up to max_files tabular documents, one at a time.
 
@@ -119,6 +122,8 @@ def import_document_folder(
             or type(max_total_bytes) is not int
             or not 1 <= max_total_bytes <= 2 * 1024 * 1024 * 1024):
         raise DocumentFolderError("invalid batch configuration")
+    if expected_sources is not None and (not isinstance(expected_sources, dict) or not expected_sources):
+        raise DocumentFolderError("Pinned sources must be a nonempty mapping")
     if should_stop is not None and not callable(should_stop):
         raise DocumentFolderError("invalid cancellation check")
 
@@ -151,6 +156,8 @@ def import_document_folder(
             info = entry.stat(follow_symlinks=False)
             if _linked(info):
                 raise DocumentFolderError("source symlinks and reparse points are prohibited")
+            if expected_sources is not None and file_path.name not in expected_sources:
+                continue
             if not stat.S_ISREG(info.st_mode):
                 continue
             if file_path.suffix.lower() not in _FORMATS:
@@ -165,6 +172,8 @@ def import_document_folder(
             if len(selected) > max_files:
                 raise DocumentFolderError("batch source count exceeds quota")
     selected.sort(key=lambda p: (p.name.casefold(), p.name))
+    if expected_sources is not None and {p.name for p in selected} != set(expected_sources):
+        raise DocumentFolderError("Missing pinned source")
     # Reject an excessive batch before creating ANY exported documents.
     projected_bytes = 0
     for candidate in selected:
@@ -181,6 +190,7 @@ def import_document_folder(
         raise DocumentFolderError("unsafe output directory")
 
     created = reused = input_bytes = output_bytes = 0
+    export_digests = []
     for source in selected:
         check_stop()
         size = _regular_size(source)
@@ -192,6 +202,8 @@ def import_document_folder(
             raw = stream.read(min(MAX_DOCUMENT_BYTES, max_total_bytes - input_bytes) + 1)
         if len(raw) > MAX_DOCUMENT_BYTES or input_bytes + len(raw) > max_total_bytes:
             raise DocumentFolderError("source exceeds batch byte budget")
+        if expected_sources is not None and hashlib.sha256(raw).hexdigest() != expected_sources[source.name]:
+            raise DocumentFolderError("Pinned source digest differs: " + source.name)
         ext = source.suffix.lower()
         importer = _FORMATS[ext]
         kw = {"table_index": 0} if ext in (".md", ".markdown", ".html", ".htm") else {}
@@ -208,8 +220,11 @@ def import_document_folder(
         input_bytes += len(raw)
         output_bytes += len(wire)
         if target.exists() or target.is_symlink():
-            if not _matches_saved(target, wire):
+            digest = _matched_digest(target, wire)
+            if digest is None:
                 raise DocumentFolderError("existing output conflicts: " + target.name)
+            if expected_sources is not None:
+                export_digests.append((source.name, digest))
             reused += 1
             continue
         try:
@@ -225,7 +240,10 @@ def import_document_folder(
         except FileExistsError as exc:
             raise DocumentFolderError("output created concurrently") from exc
         created += 1
-    return FolderImport(scanned, len(selected), created, reused, input_bytes, output_bytes)
+        if expected_sources is not None:
+            export_digests.append((source.name, hashlib.sha256(wire).hexdigest()))
+    return FolderImport(scanned, len(selected), created, reused, input_bytes, output_bytes,
+                        tuple(export_digests))
 
 
 def main(argv: list[str] | None = None) -> int:

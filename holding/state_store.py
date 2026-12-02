@@ -16,7 +16,8 @@ import sqlite3
 import time
 from typing import Iterable, Iterator, TYPE_CHECKING
 
-from .autonomy import Decision, KNOWN_OPERATIONS, Mission, StandingGrant, choose_next
+from .autonomy import (Decision, KNOWN_OPERATIONS, LOCAL_OPERATIONS, Mission, StandingGrant,
+                       choose_next, operations_for_resource)
 from .schema import CORE_SCHEMA, apply_schema
 from .standing_grant import (
     StandingGrantError, authorize_operation, serialize_github_authorization,
@@ -136,6 +137,32 @@ class StateStore:
         if repo != expected:
             raise StoreError("Repository differs from project storage scope")
 
+    @property
+    def local_resource(self) -> str | None:
+        scope = self._project_scope
+        return "local:" + scope.digest if scope is not None and scope.profile.kind == "local" else None
+
+    def require_mission_resource(self, resource: str, operation: str) -> None:
+        if self.local_resource is not None:
+            if resource != self.local_resource or operation not in LOCAL_OPERATIONS:
+                raise StoreError("Local project requires a non-Git service contract")
+            return
+        if operation not in KNOWN_OPERATIONS or resource.startswith("local:"):
+            raise StoreError("Local service requires its exact registered project")
+        self.require_project_repository(resource)
+
+    def grant_local_service(self, operations: frozenset[str], *, expires_epoch: int,
+                            enabled: bool = True) -> None:
+        """Trusted operator consent only; roadmap import cannot call this."""
+        resource = self.local_resource
+        if (resource is None or not isinstance(operations, frozenset) or not operations
+                or not operations <= LOCAL_OPERATIONS or type(expires_epoch) is not int
+                or expires_epoch < 0 or type(enabled) is not bool):
+            raise StoreError("Invalid local service grant scope")
+        with self._transaction():
+            self._write_grant_rows(StandingGrant(resource, operations, expires_epoch, enabled))
+            self._event(None, "LOCAL_SERVICE_GRANT_CHANGED", ",".join(sorted(operations)))
+
     def close(self) -> None:
         self.db.close()
 
@@ -176,9 +203,11 @@ class StateStore:
 
     def missions(self) -> tuple[Mission, ...]:
         missions = tuple(self._mission(r) for r in self.db.execute("SELECT * FROM missions ORDER BY id"))
-        if self._project_scope is not None:
-            for mission in missions:
-                self.require_project_repository(mission.repo)
+        for mission in missions:
+            # Unknown historical unscoped operations are left to the scheduler's
+            # existing BLOCKED decision, but reserved local identities never leak.
+            if self._project_scope is not None or mission.repo.startswith("local:"):
+                self.require_mission_resource(mission.repo, mission.operation)
         return missions
 
     def mission(self, mission_id: str) -> Mission | None:
@@ -190,13 +219,15 @@ class StateStore:
         if row is None:
             return None
         result = self._mission(row)
-        self.require_project_repository(result.repo)
+        if self._project_scope is not None or result.repo.startswith("local:"):
+            self.require_mission_resource(result.repo, result.operation)
         return result
 
     def _grants(self) -> tuple[StandingGrant, ...]:
         grouped: dict[tuple[str, int, bool], set[str]] = {}
         for row in self.db.execute("SELECT * FROM grants"):
-            self.require_project_repository(row["repo"])
+            if self._project_scope is not None or row["repo"].startswith("local:"):
+                self.require_mission_resource(row["repo"], row["operation"])
             key = (row["repo"], row["expires_epoch"], bool(row["enabled"]))
             grouped.setdefault(key, set()).add(row["operation"])
         return tuple(StandingGrant(k[0], frozenset(ops), k[1], k[2]) for k, ops in grouped.items())
@@ -421,6 +452,8 @@ class StateStore:
                    lease_owner: str | None = None,
                    supported_operations: frozenset[str] | None = None) -> Decision:
         """Atomically choose and claim one mission; never dispatch an executor here."""
+        if self.local_resource is not None and not lease_owner:
+            raise StoreError("Local service dispatch requires a daemon lease")
         now = int(time.time()) if now_epoch is None else now_epoch
         with self._transaction():
             self._assert_daemon_fence(lease_owner)
@@ -452,6 +485,8 @@ class StateStore:
     def checkpoint(self, mission_id: str, candidate_sha: str, *,
                    lease_owner: str | None = None) -> None:
         """Store a code checkpoint. A checkpoint is NOT Doctor/CI verification."""
+        if self.local_resource is not None:
+            raise StoreError("Local service requires verified artifact evidence, not Git SHA")
         if not SHA_RE.fullmatch(candidate_sha):
             raise StoreError("Candidate SHA must be a real Git SHA-1 object ID")
         with self._transaction():
@@ -573,6 +608,8 @@ class StateStore:
     def acknowledge_recovery(self, mission_id: str, *, safe_worktree_confirmed: bool,
                              lease_owner: str | None = None) -> None:
         """Must be called by a Git/worktree repair service, never by the LLM."""
+        if self.local_resource is not None:
+            raise StoreError("Local service requires its own replay contract")
         if not safe_worktree_confirmed:
             raise StoreError("Worktree inspection has not succeeded")
         with self._transaction():
@@ -585,6 +622,8 @@ class StateStore:
 
         Does NOT accept a Doctor PASS, and cannot transition to DONE.
         """
+        if self.local_resource is not None:
+            raise StoreError("Local service cannot recover a Git commit")
         if not SHA_RE.fullmatch(candidate_sha):
             raise StoreError("Invalid recovered Git SHA")
         with self._transaction():

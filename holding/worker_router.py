@@ -1,7 +1,7 @@
 """Trusted operation router with dynamic per-adapter readiness."""
 from __future__ import annotations
 
-from .autonomy import KNOWN_OPERATIONS, Mission
+from .autonomy import MISSION_OPERATIONS, Mission
 from .engine import WorkerDeferred
 
 
@@ -15,7 +15,7 @@ class OperationWorkerRouter:
 
     @staticmethod
     def _valid(operation: str, adapter: object) -> bool:
-        return (operation in KNOWN_OPERATIONS and callable(adapter)
+        return (operation in MISSION_OPERATIONS and callable(adapter)
                 and callable(getattr(adapter, "ready", None)))
 
     def add(self, operation: str, adapter: object) -> None:

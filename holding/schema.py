@@ -349,6 +349,17 @@ RESEARCH_MEASUREMENT_SCHEMA = (
          REFERENCES research_circuit_runs(session_id,task_index)
     )""",
 )
+LOCAL_SERVICE_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS local_service_receipts (
+        mission_id TEXT PRIMARY KEY REFERENCES missions(id),
+        spec_sha256 TEXT NOT NULL,
+        receipt_sha256 TEXT NOT NULL,
+        receipt_json TEXT NOT NULL,
+        recorded_epoch INTEGER NOT NULL
+    )""",
+)
+
+
 def apply_schema(db: sqlite3.Connection, statements: Iterable[str]) -> None:
     """Apply canonical statements without the implicit commits of executescript."""
     for statement in statements:
