@@ -87,6 +87,21 @@ worker et date, sans exécuter le binaire ni modifier le plan existant.
 Les tests sont des fixtures, pas une preuve native ou un benchmark réel.
 Le lot A reste PARTIAL, B–E non livrés.
 
+## Implémentation partielle — lot C
+
+Catalogue opérateur `llmfit-reviewed-catalogue/v1` lu depuis un fichier
+borné avec SHA-256 attendu : nom HF et quantification exacts, tag Ollama
+explicite, digest complet, référence de revue/licence, contexte, capacités
+tools, poids et scratch. Aucune entrée réelle n'est préapprouvée par cette
+PR. La comparaison opt-in CLI `--llmfit-catalogue`,
+`--llmfit-catalogue-sha256`, `--model-target` réemploie le propriétaire
+`model_volume.inspect_model_volume`, avec réserve de 2 Gio. Modèle
+installé exact → benchmark prioritaire, tag différent → blocage ciblé,
+mapping absent → UNMAPPED, espace insuffisant → attente ; une proposition
+n'autorise aucune installation ni sélection. L'approbation du fichier et
+la preuve de sa revue restent une responsabilité de l'hôte, pas du LLM.
+Les tests couvrent les comparaisons et le CLI, pas le téléchargement réel.
+
 ## Matrice de réception
 
 - [ ] A01 — PC Windows x64 propre : installation utilisateur réussie, choix automatique sans nom de modèle ; téléchargement contrôlé, aucun script distant exécuté.

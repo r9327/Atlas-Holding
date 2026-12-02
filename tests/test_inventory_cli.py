@@ -183,6 +183,102 @@ class InventoryCliTests(unittest.TestCase):
                 self.assertNotIn("secret",repr(report))
                 self.assertNotIn("untrusted",repr(report))
 
+    def test_reviewed_catalogue_maps_only_exact_pins_and_model_volume(self):
+        import hashlib
+        from dataclasses import replace
+        from holding.llmfit_advisor import (parse_advice, read_reviewed_catalogue,
+                                           reconcile_advice, AdvisorError)
+        from holding.model_volume import ModelVolumeInspection
+        system = {"total_ram_gb":32,"available_ram_gb":24,"cpu_cores":8}
+        model = {"name":"Qwen/Example","best_quant":"Q4_K_M","fit_level":"good",
+                 "effective_context_length":16384,"disk_size_gb":5,"score":80,
+                 "memory_required_gb":6,"memory_available_gb":8}
+        report = parse_advice(json.dumps({"system":system,"models":[model,
+            {**model,"name":"Other/Unknown"}]}).encode(),
+            worker_id="pc-one",expected_worker_id="pc-one",observed_epoch=100,
+            now_epoch=101,minimum_context=8192,disk_free_bytes=10**11)
+        digest = "a"*64
+        entry = {"catalog_name":"Qwen/Example","quantization":"Q4_K_M",
+                 "ollama_name":"example:4b-q4","digest":"sha256:"+digest,
+                 "license_id":"MIT","review_sha256":"b"*64,"context_tokens":16384,
+                 "weight_bytes":6*10**9,"scratch_bytes":10**9,"tool_support":True}
+        snapshot = inv.Inventory("Windows","AMD64",16,32*1024**3,100*1024**3,
+            inv.Component("FOUND_VALID"),inv.Component("FOUND_VALID"),
+            inv.Component("FOUND_VALID"),inv.Component("FOUND_VALID"),(),"",None,None)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "catalogue.json"
+            def load(rows):
+                raw = json.dumps({"schema":"llmfit-reviewed-catalogue/v1","models":rows}).encode()
+                path.write_bytes(raw)
+                return read_reviewed_catalogue(path,expected_sha256=hashlib.sha256(raw).hexdigest())
+            catalog = load([entry])
+            def reconcile(snap=snapshot, free=20*10**9, now=101, worker="pc-one"):
+                return reconcile_advice(report,catalog,inventory=snap,
+                    volume=ModelVolumeInspection("VOLUME_AVAILABLE",free),
+                    worker_id=worker,now_epoch=now)
+            self.assertEqual([x.status for x in reconcile().proposals],
+                             ["PROVISION_REVIEW_REQUIRED","UNMAPPED"])
+            self.assertEqual(reconcile(free=8*10**9).proposals[0].status,
+                             "INSUFFICIENT_MODEL_VOLUME")
+            local = replace(snapshot,models=(inv.OllamaModel("example:4b-q4",digest,6*10**9),))
+            result = reconcile(local,free=0)
+            self.assertEqual(result.proposals[0].status,"BENCHMARK_INSTALLED")
+            self.assertTrue(result.benchmark_required)
+            self.assertFalse(result.can_select or result.can_provision)
+            wrong = replace(local,models=(replace(local.models[0],digest="c"*64),))
+            self.assertEqual(reconcile(wrong).proposals[0].status,"DIFFERENT_LOCAL_DIGEST")
+            self.assertEqual(reconcile(replace(snapshot,ollama=inv.Component("FOUND_BROKEN"))).status,
+                             "INVENTORY_PENDING_SERVICE")
+            self.assertEqual(reconcile(now=999).status,"ADVISOR_UNAVAILABLE")
+            self.assertEqual(reconcile(worker="pc-two").status,"ADVISOR_UNAVAILABLE")
+            for rows in ([entry,entry],[{**entry,"license_id":"UNKNOWN"}],
+                         [{**entry,"ollama_name":"unversioned"}]):
+                with self.assertRaises(AdvisorError):
+                    load(rows)
+            with self.assertRaises(AdvisorError):
+                read_reviewed_catalogue(path,expected_sha256="0"*64)
+
+    def test_catalogue_cli_measures_explicit_model_volume_without_mutation(self):
+        import hashlib
+        from holding.model_volume import ModelVolumeInspection
+        snapshot = inv.Inventory("Windows","AMD64",16,32*1024**3,100*1024**3,
+            inv.Component("FOUND_VALID"),inv.Component("FOUND_VALID"),
+            inv.Component("FOUND_VALID"),inv.Component("FOUND_VALID"),(),"",None,None)
+        with tempfile.TemporaryDirectory() as folder, patch(
+                "holding.inventory_cli.scan",return_value=snapshot), patch(
+                "holding.model_volume.inspect_model_volume",
+                return_value=ModelVolumeInspection("VOLUME_AVAILABLE",3*10**9)) as volume, patch(
+                "time.time",return_value=101):
+            root=Path(folder)
+            advice=root/"advisor.json"
+            catalog=root/"catalogue.json"
+            target=root/"models"
+            data={"system":{"total_ram_gb":32,"available_ram_gb":24,"cpu_cores":8},
+                  "models":[{"name":"Qwen/Example","best_quant":"Q4_K_M","fit_level":"good",
+                             "effective_context_length":16384,"disk_size_gb":5,"score":80,
+                             "memory_required_gb":6,"memory_available_gb":8}]}
+            mapping={"schema":"llmfit-reviewed-catalogue/v1","models":[{
+                "catalog_name":"Qwen/Example","quantization":"Q4_K_M",
+                "ollama_name":"example:4b-q4","digest":"sha256:"+"a"*64,
+                "license_id":"MIT","review_sha256":"b"*64,"context_tokens":16384,
+                "weight_bytes":6*10**9,"scratch_bytes":10**9,"tool_support":True}]}
+            for path,doc in ((advice,data),(catalog,mapping)):
+                path.write_bytes(json.dumps(doc).encode())
+            output=StringIO()
+            with redirect_stdout(output):
+                main(["--install-target",folder,"--plan","--llmfit-report",str(advice),
+                      "--llmfit-report-sha256",hashlib.sha256(advice.read_bytes()).hexdigest(),
+                      "--llmfit-worker","pc-one","--llmfit-expected-worker","pc-one",
+                      "--llmfit-observed-epoch","100","--llmfit-catalogue",str(catalog),
+                      "--llmfit-catalogue-sha256",hashlib.sha256(catalog.read_bytes()).hexdigest(),
+                      "--model-target",str(target)])
+            result=json.loads(output.getvalue())
+            self.assertEqual(result["llmfit_proposals"]["proposals"][0]["status"],
+                             "INSUFFICIENT_MODEL_VOLUME")
+            self.assertFalse(result["executes_actions"])
+            volume.assert_called_once_with(target)
+            self.assertFalse(target.exists())
+
     def test_online_without_plan_rejected_before_probe(self):
         with patch("holding.inventory_cli.scan") as detector:
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):

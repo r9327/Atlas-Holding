@@ -32,12 +32,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--llmfit-worker")
     parser.add_argument("--llmfit-expected-worker")
     parser.add_argument("--llmfit-observed-epoch", type=int)
+    parser.add_argument("--llmfit-catalogue", type=Path, help="Operator-approved exact model mapping")
+    parser.add_argument("--llmfit-catalogue-sha256")
+    parser.add_argument("--model-target", type=Path, help="Explicit model storage volume for advisory comparison")
     args = parser.parse_args(argv)
     advisor_args = (args.llmfit_report, args.llmfit_report_sha256, args.llmfit_worker,
                     args.llmfit_expected_worker, args.llmfit_observed_epoch)
     if any(value is not None for value in advisor_args) and (
             not args.plan or any(value is None for value in advisor_args)):
         parser.error("Advisor import requires --plan, report, SHA-256, worker identities and observation epoch")
+    catalog_args = (args.llmfit_catalogue, args.llmfit_catalogue_sha256, args.model_target)
+    if any(value is not None for value in catalog_args) and (
+            args.llmfit_report is None or any(value is None for value in catalog_args)
+            or not args.model_target.is_absolute()):
+        parser.error("Catalogue comparison requires advisor report, approved catalogue SHA and absolute model target")
     if (args.state_db is None) != (args.mission_id is None):
         parser.error("--state-db and --mission-id must be supplied together")
     if args.mission_id is not None and not args.plan:
@@ -64,11 +72,32 @@ def main(argv: list[str] | None = None) -> int:
         if args.llmfit_report is not None:
             from .llmfit_advisor import read_advice_file
             import time
-            payload["llmfit_advice"] = asdict(read_advice_file(
+            now = int(time.time())
+            volume = None
+            if args.model_target is not None:
+                from .model_volume import inspect_model_volume
+                volume = inspect_model_volume(args.model_target)
+            # When reconciling an approved catalogue, keep hints even if
+            # disk is tight: already-installed matching models remain usable
+            # for a benchmark. The chosen model volume gates new proposals.
+            advice = read_advice_file(
                 args.llmfit_report, expected_sha256=args.llmfit_report_sha256,
                 worker_id=args.llmfit_worker, expected_worker_id=args.llmfit_expected_worker,
-                observed_epoch=args.llmfit_observed_epoch, now_epoch=int(time.time()),
-                minimum_context=8192, disk_free_bytes=report.installation_disk_free_bytes))
+                observed_epoch=args.llmfit_observed_epoch, now_epoch=now,
+                minimum_context=8192, disk_free_bytes=(500 * 1024**3 if volume is not None
+                                                      else report.installation_disk_free_bytes))
+            payload["llmfit_advice"] = asdict(advice)
+            if args.llmfit_catalogue is not None:
+                from .llmfit_advisor import (AdvisorError, ProposalReport,
+                                             read_reviewed_catalogue, reconcile_advice)
+                try:
+                    catalogue = read_reviewed_catalogue(
+                        args.llmfit_catalogue, expected_sha256=args.llmfit_catalogue_sha256)
+                    proposals = reconcile_advice(advice, catalogue, inventory=report,
+                        volume=volume, worker_id=args.llmfit_expected_worker, now_epoch=now)
+                except (AdvisorError, OSError, ValueError):
+                    proposals = ProposalReport("CATALOGUE_UNAVAILABLE", args.llmfit_expected_worker)
+                payload["llmfit_proposals"] = asdict(proposals)
         if args.mission_id is not None:
             try:
                 payload["mission_preflight"] = asdict(
