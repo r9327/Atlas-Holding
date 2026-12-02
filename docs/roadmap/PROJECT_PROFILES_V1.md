@@ -160,6 +160,13 @@ est relié par ses identifiants API à un job/run du workflow épinglé, pas à
 son seul nom. Aucun
 changement des contrats Atlas Doctor ni des digests v1/v2. Pas de
 nouvelle autorité de merge, ni de déclaration de CI depuis un LLM.
+Le journal de synchronisation historique refuse toute base scoped avant
+lecture, reprise ou mutation : un reçu de dépôt seul ne suffit pas, même
+pour deux profils du même dépôt. Le protocole broker v1 conserve sa forme
+historique d'intent et refuse les contraintes de topologie qu'il ne sait
+pas transporter. Les preuves FULL génériques ne sont pas converties en
+autorité de merge historique. Le futur broker scoped devra lier identité,
+grant, cible, contrat et preuve de bout en bout ; aucune activation ici.
 Les tests utilisent une API simulée ; la qualification d'un vrai dépôt
 tiers, le contrôle du périmètre transitif des scripts épinglés, les ACL
 et l'intégration opérateur restent requis.

@@ -851,11 +851,14 @@ class StateStore:
         ).fetchone()
         return None if row is None else dict(row)
 
-    @staticmethod
     def _validate_sync_identity(
-        operation: str, repo: str, branch: str, candidate_sha: str,
+        self, operation: str, repo: str, branch: str, candidate_sha: str,
         idempotency_key: str,
     ) -> None:
+        # Legacy authorization receipts and privileged brokers bind a repository,
+        # not a project digest. Even two projects of the same repository must
+        # not share that authority. Reject before reading or writing a journal.
+        self.require_project_binding(None)
         if (operation not in SYNC_OPERATIONS
                 or not isinstance(repo, str) or not REPO_RE.fullmatch(repo)
                 or any(part in {".", ".."} for part in repo.split("/"))

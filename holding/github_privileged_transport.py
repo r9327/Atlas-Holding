@@ -373,7 +373,11 @@ class GitHubPrivilegedTransport:
                 outcome_known=True,
             ) from None
         if (full.candidate_sha != intent.candidate_sha
-                or full.run_id != intent.evidence_run_id):
+                or full.run_id != intent.evidence_run_id
+                or full.contract_digest is not None
+                or full.independent_check_ids != ()
+                or (full.head_branch is not None
+                    and full.head_branch != intent.branch)):
             raise MutationFailure("REJECTED", retryable=False, outcome_known=True)
         response = self._request(
             "PUT", self._url(f"pulls/{intent.pr_number}/merge"),

@@ -33,6 +33,18 @@ _ACCOUNT = re.compile(
 _SOURCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 
 
+def _legacy_intent_payload(intent: GitHubMutationIntent) -> dict[str, Any]:
+    """Version 1 has no topology authority; never silently discard it."""
+    if (intent.push_disposition is not None
+            or intent.remote_main_head is not None
+            or intent.remote_branch_head is not None):
+        raise MutationFailure("REJECTED", retryable=False, outcome_known=True)
+    value = asdict(intent)
+    for field in ("push_disposition", "remote_main_head", "remote_branch_head"):
+        del value[field]
+    return value
+
+
 class GitHubAccountProbeError(RuntimeError):
     def __init__(self, code: str):
         if code not in {"TRANSIENT_UNAVAILABLE", "RATE_LIMITED", "REJECTED"}:
@@ -341,16 +353,29 @@ class GitHubBrokerProcessControl:
             "observe_full", {"repository": repository, "pr_number": pr_number},
             mutation=False,
         )
-        if (set(result) != {
-                "repository", "pr_number", "candidate_sha", "run_id", "job_id",
-                "status"}
-                or not isinstance(result["repository"], str)
-                or type(result["pr_number"]) is not int or result["pr_number"] < 1
+        required = {"repository", "pr_number", "candidate_sha", "run_id", "job_id",
+                    "status"}
+        extended = {"head_branch", "contract_digest", "independent_check_ids"}
+        if (set(result) not in (required, required | extended)
+                or result.get("repository") != repository
+                or type(result["pr_number"]) is not int or result["pr_number"] != pr_number
                 or not isinstance(result["candidate_sha"], str)
+                or not re.fullmatch(r"[a-f0-9]{40}", result["candidate_sha"])
                 or type(result["run_id"]) is not int or result["run_id"] < 1
                 or type(result["job_id"]) is not int or result["job_id"] < 1
                 or result["status"] != "FULL_VERIFIED_BY_GITHUB"):
             raise GitHubEvidenceError("Invalid privileged FULL observation") from None
+        if extended <= set(result):
+            branch = result["head_branch"]
+            if (result["contract_digest"] is not None
+                    or result["independent_check_ids"] != []
+                    or (branch is not None and (
+                        not isinstance(branch, str)
+                        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", branch)
+                        or ".." in branch or "//" in branch
+                        or branch.startswith("refs/") or branch in {"main", "master"}))):
+                raise GitHubEvidenceError("Unsupported privileged FULL contract")
+            result = dict(result, independent_check_ids=())
         return FullEvidence(**result)
 
     def mutate(self, intent: GitHubMutationIntent, idempotency_key: str) -> None:
@@ -358,7 +383,7 @@ class GitHubBrokerProcessControl:
             raise MutationFailure("REJECTED", retryable=False, outcome_known=True)
         result = self._invoke(
             "mutate", {
-                "intent": asdict(intent), "idempotency_key": idempotency_key,
+                "intent": _legacy_intent_payload(intent), "idempotency_key": idempotency_key,
             }, mutation=True,
         )
         if result:
@@ -401,7 +426,7 @@ class BrokerGitPushControl:
                 or intent.operation != "github.push"):
             raise MutationFailure("REJECTED", retryable=False, outcome_known=True)
         result = self.broker._invoke("push_git", {
-            "source_id": self.source_id, "intent": asdict(intent),
+            "source_id": self.source_id, "intent": _legacy_intent_payload(intent),
             "idempotency_key": idempotency_key,
         }, mutation=True)
         if result:

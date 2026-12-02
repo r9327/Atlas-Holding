@@ -181,6 +181,10 @@ def prepare_github_mutation(
                 or full_evidence.repository != repository
                 or full_evidence.candidate_sha != candidate_sha
                 or full_evidence.status != "FULL_VERIFIED_BY_GITHUB"
+                or full_evidence.contract_digest is not None
+                or full_evidence.independent_check_ids != ()
+                or (full_evidence.head_branch is not None
+                    and full_evidence.head_branch != branch)
                 or type(full_evidence.pr_number) is not int
                 or full_evidence.pr_number < 1
                 or type(full_evidence.run_id) is not int
