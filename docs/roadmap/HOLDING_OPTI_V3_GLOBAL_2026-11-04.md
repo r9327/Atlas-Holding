@@ -192,6 +192,37 @@ Tests de processus réels (sorties exactes, débordements, descendants,
 aucun fichier temporaire de capture) dans la suite inventaire existante ;
 aucune mesure native globale RAM/CPU/latence annoncée. PARTIAL.
 
+## Simplification maximale — axe permanent d'Opti V3, validé le 02/12/2026
+
+**Objectif utilisateur : simplifier au maximum Holding, réduire sa complexité accidentelle et son coût de maintenance, sans sacrifier les fonctionnalités utiles, l'autonomie, la sécurité ni les preuves.** Ce complément précise les 47 exigences existantes, ne crée pas une deuxième roadmap ni de nouveaux IDs HOPT. Priorité à la cause racine, à la suppression justifiée plutôt qu'à l'ajout de couches. Ne pas chercher une réduction arbitraire de LOC ou une note artificielle.
+
+### Répartition et critères de réception
+
+| Lot / exigences existantes | Travail concret et preuve attendue |
+|---|---|
+| A — HOPT-040/046/047 | Cartographier responsabilités, dépendances, imports, points d'entrée, états, transactions, règles, caches, exécuteurs et tests sur la base réelle. Reprendre l'inventaire du moteur #65 et de Doctor #69, ne pas les refaire. Identifier doublons, chemins inutilisés, wrappers sans valeur, abstractions prématurées et hot paths ; confirmer par consommateurs statiques/dynamiques et tests. Pour chaque candidat : KEEP / MERGE / SIMPLIFY / REMOVE / DEFER, owner, raison, risque et preuve. |
+| B — HOPT-003/012/032/034/036/043/044 | Un seul mécanisme canonique par responsabilité ; mutualiser requêtes, cache, supervision de processus, timeouts, retries et normalisation des résultats lorsque les contrats concordent. Préférer API simple et fonctions directes ; chargement paresseux des outils facultatifs. #67 possède la lecture compacte et les règles de routage ; réutiliser ses résultats, ne pas refaire un routeur. |
+| C — HOPT-016/017/024/035/036/038 | Mesurer `StateStore.claim_next` / `choose_next` : lecture de toutes missions et grants sous transaction, revalidation du DAG et tri des READY. Corpus 100/1000/10000 missions, temps de verrou, latence, mémoire, contention, requêtes ; optimiser seulement si coût confirmé, via sélection ciblée et version/invalidation transactionnelle, sans deuxième scheduler. Examiner également les scans de maintenance répétés. |
+| C — HOPT-036/038/040 | Réparation QA équitable : `qa_repair.py::requeue_one` choisit un candidat par LIMIT 1, potentiellement épuisé ou non réparable, et le résultat est ignoré par `service.py::_maintain_queue`. Reproduire avec deux missions indépendantes ; corriger sous #65 (HUB-02c/d), ne pas réécrire ce code en parallèle dans #63. #63 mesure coût de maintenance, progression utile et absence de boucle. Tester également concurrence QA (réservation, SHA/attempt, expiration, STOP, clôture tardive) sous #65/#69. |
+| C/E — HOPT-040/045/046 | `StateStore` et `HoldingService` : simplifier frontières et responsabilités, limiter couplage, effets implicites, duplication de transitions et accès DB dispersés ; conserver atomicité, ACL, fencing et compatibilité. Pas de découpage cosmétique, de microservices locaux ou de nouvelle couche de repository par principe. Le changement fonctionnel ou de contrat du moteur appartient à #65 ; #63 porte les optimisations compatibles après coordination des chemins. |
+| D — HOPT-018/030/037/039/041 | Consolider les métriques et journaux existants, un événement source par opération, projections compactes et diagnostics exploitables ; évaluer durée utile, étapes répétées, tests réutilisés, latence, ressources, frais et interventions. #60 reste propriétaire des adaptateurs d'outils, #69 des verdicts/mesures qualité, #63 de la comparaison transversale. Pas de second collecteur ni télémétrie obligatoire. |
+| E — HOPT-040/042/045 | Étendre seulement les lacunes prouvées d'architecture_guard et ai_policy_check : cycles, duplication sémantique significative, frontière UI/serveur/worker, imports coûteux et contrôles de simplicité ; réutiliser Ponytail et le futur Doctor #69 selon leur owner, sans nouveau gate parallèle. Tests positifs et négatifs ; éviter faux positifs systématiques. Évaluer un outil externe seulement si gain concret supérieur à solution native. |
+| F — HOPT-047 | Preuves avant/après par lot : même workload/OS/configuration, comportement, tests obligatoires et scénarios de panne, nombre de responsabilités/chemins supprimés et dépendances réellement éliminées, latence, RAM/CPU/IO et temps de maintenance mesurables si pertinents. Documenter toute hausse justifiée. Revue commit et diff intégré, tests ciblés, certification finale exacte-SHA ; aucun PASS réutilisé hors contrat. |
+
+### Règle de décision permanente
+
+1. Identifier besoin et propriétaire ; conserver ce qui fonctionne et apporte une valeur.
+2. Privilégier supprimer le travail inutile, mutualiser, puis optimiser l'existant ; ajouter un composant seulement si lacune démontrée. Une seule autorité par état, décision, politique, outil et preuve ; une façade de compatibilité transitoire doit avoir un motif et condition de retrait.
+3. Ne jamais supprimer sur un simple graphe, un compteur de références ou une couverture faible. Examiner consommateurs dynamiques, contrats externes, données historiques, migrations, workflows et tests différés ; rollback et parité obligatoires.
+4. Refuser toute simplification qui affaiblit droits, séparation codeur/auditeur, signatures, lease, reprise, durabilité, intégrité des données, critères métier ou gates. Ne pas supprimer de test obligatoire ; éviter les répétitions uniquement par preuve compatible et vérifiée.
+5. Prioriser le moteur local utilisable sur de vrais lots (dont un bloqué, un indépendant et une reprise) avant extension UI/VPS. Préparer les travaux indépendants tôt sans bloquer sur un plugin optionnel. Mesurer le bénéfice utilisateur et la facilité de modification, pas la quantité de code produite.
+
+### Dispatch et responsabilité
+
+A et corpus de mesures dès maintenant ; B/C/D/E parallélisables uniquement sur propriétaires/fichiers disjoints et contrats stabilisés. Préserver le P0 #67 indépendant. #65 corrige la logique métier (équité QA, concurrence, état et ordonnancement), #69 refond le noyau de qualité et ses contrôles, #60 qualifie les plugins, #61 l'advisor, #9 distribue ; #63 porte les optimisations transversales, preuves A/B et règles permanentes. Utiliser le dispatch et les constats statiques de la [roadmap #65](https://github.com/r9327/Atlas-Holding/blob/feat/holding-universal-hub-64/ROADMAP.md) plutôt que dupliquer les plans. Les interfaces partagées et `tests/test_inventory.py` restent soumises à validation combinée. Une divergence future exige réconciliation explicite, jamais écrasement de branche ou fusion d'une spec seule.
+
+**État de ce complément : SPEC_ONLY.** Les risques constatés restent à reproduire ; aucun changement d'architecture, gain de performance, test ou certification supplémentaire n'est affirmé. Les preuves historiques d'autres lots restent valables exclusivement pour leur périmètre et leur SHA. Aucun nouveau budget, abonnement, outil installé ni changement de permissions.
+
 ## Suivi
 
 Chaque HOPT-001…047 doit passer à `VERIFIED`, `IMPLEMENTED`, `BLOCKED` ou `NOT_APPLICABLE` avec propriétaire, test, preuve, SHA, éventuel A/B, et statut Windows. Aucune ligne fermée avec seulement une promesse. **Aucun code/runtime/benchmark n'a été modifié ou exécuté lors de l'écriture de ce dossier.**
