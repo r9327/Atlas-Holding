@@ -112,6 +112,31 @@ class EngineEnrollmentTests(unittest.TestCase):
             target_parent=companion, pin=release)
         return stage, release
 
+    def test_opt_in_contract_scope_survives_windows_enrollment_and_launch_validation(self):
+        from holding.daemon_entry import Installation
+        from holding.windows_runtime_launch import (
+            InstalledEngineSpec, verify_installed_engine)
+        self.create_roots()
+        for bad in ((), ("README.md", "readme.md"), (".GIT/AGENTS.md",)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                    EngineEnrollmentError, "contract scope"):
+                self.enroll(request=replace(self.request, required_contract_paths=bad))
+        paths = ("AGENTS.md", "docs/rules.md")
+        enrolled = self.enroll(request=replace(
+            self.request, required_contract_paths=paths))
+        payload = json.loads(enrolled.config_path.read_bytes())
+        self.assertEqual(payload["schema"], 7)
+        self.assertIsNone(payload["mcp"])
+        self.assertEqual(Installation.load(enrolled.config_path).required_contract_paths, paths)
+        spec = InstalledEngineSpec(
+            self.root, self.runtime, enrolled.config_path,
+            self.request.viewer_sha256, self.request.engine_sha256,
+            enrolled.config_sha256)
+        with (patch("holding.windows_runtime_launch.sys.platform", "win32"),
+              patch("holding.windows_runtime_acl.validate_runtime_acl")):
+            self.assertEqual(verify_installed_engine(spec),
+                             (str(self.engine), str(enrolled.config_path)))
+
     def test_schema_six_pins_real_installed_companion_and_native_handoff(self):
         from holding.daemon_entry import Installation, BootstrapError
         from holding.windows_runtime_launch import (

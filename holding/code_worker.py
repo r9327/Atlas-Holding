@@ -176,7 +176,15 @@ class LocalCodeWorker:
         if not self.ready():
             raise AgentProcessError('Agent health check failed')
         # Supervisor, not the model, chooses/reuses the exact worktree.
-        worktree = self.git.create(mission.id)
+        contract_context = None
+        if self.required_contract_paths is None:
+            worktree = self.git.create(mission.id)
+        else:
+            try:
+                worktree, contract_context = self.git.create_with_contracts(
+                    mission.id, self.required_contract_paths)
+            except GitSafetyError as exc:
+                raise CodePlanError('Required project context unavailable') from exc
         if self.git.git._git('status', '--porcelain', cwd=worktree.path):
             raise CodePlanError('Worktree must be clean before agent starts')
         request = {'mission_id': mission.id, 'repository': mission.repo,
@@ -189,12 +197,8 @@ class LocalCodeWorker:
         # context is advisory and cannot waive independent QA or skip a task.
         if self.git.git._git('rev-parse', 'HEAD', cwd=worktree.path) != worktree.base_sha:
             raise CodePlanError('Worktree HEAD moved before existing-code discovery')
-        if self.required_contract_paths is not None:
-            try:
-                request['project_contracts'] = self.git.git.read_contract_context(
-                    mission.id, worktree.base_sha, self.required_contract_paths)
-            except GitSafetyError as exc:
-                raise CodePlanError('Required project context unavailable') from exc
+        if contract_context is not None:
+            request['project_contracts'] = contract_context
         def read_git(*args: str) -> str:
             return self.git.git._git(*args, cwd=worktree.path)
         try:

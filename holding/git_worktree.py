@@ -20,6 +20,26 @@ class GitSafetyError(RuntimeError):
     pass
 
 
+def validate_contract_paths(paths: tuple[str, ...]) -> None:
+    """Validate trusted scope before any Git read or model dispatch."""
+    if type(paths) is not tuple or not 1 <= len(paths) <= 32:
+        raise GitSafetyError('Explicit contract paths required')
+    private = ('secret', 'token', 'credential', 'password', 'private',
+               'apikey', 'api_key', '.env', '.pem', '.key', '.p12',
+               'id_rsa', 'id_ed25519')
+    for path in paths:
+        if (not isinstance(path, str) or not 1 <= len(path) <= 240
+                or not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', path)
+                or any(part.casefold() in ('', '.', '..', '.git') or part.startswith('-')
+                       or any(word in part.casefold() for word in private)
+                       for part in path.split('/'))
+                or Path(path).suffix.casefold() not in
+                {'.md', '.json', '.txt', '.toml', '.yaml', '.yml'}):
+            raise GitSafetyError('Unsafe explicit contract path')
+    if len(set(path.casefold() for path in paths)) != len(paths):
+        raise GitSafetyError('Duplicate contract paths')
+
+
 @dataclass(frozen=True)
 class Worktree:
     path: Path
@@ -160,7 +180,8 @@ class GitWorktrees:
             raise GitSafetyError('Unsafe mission name')
         return f'holding/{mission_id}'
 
-    def create(self, mission_id: str, *, base: str = 'main') -> Worktree:
+    def create(self, mission_id: str, *, base: str = 'main',
+               expected_sha: str | None = None) -> Worktree:
         if base not in _PROTECTED:
             raise GitSafetyError('Base must be an explicitly allowed protected branch')
         self.inspect_canonical()
@@ -171,6 +192,8 @@ class GitWorktrees:
         sha = self._git('rev-parse', '--verify', f'refs/heads/{base}^{{commit}}').lower()
         if not _SHA.fullmatch(sha):
             raise GitSafetyError('Invalid starting commit')
+        if expected_sha is not None and sha != expected_sha:
+            raise GitSafetyError('Base moved after contract preflight')
         self.workspace.mkdir(parents=True, exist_ok=True)
         if self.workspace.is_symlink() or dest.parent.resolve() != self.workspace.resolve():
             raise GitSafetyError('Unsafe workspace path')
@@ -207,29 +230,31 @@ class GitWorktrees:
         paths. This method only binds their exact Git bytes to the mission tree.
         Missing, nonregular, oversized or non-UTF-8 documents block retrieval.
         """
-        if (not isinstance(expected_sha, str) or not _SHA.fullmatch(expected_sha)
-                or type(paths) is not tuple or not 1 <= len(paths) <= 32):
-            raise GitSafetyError('Exact candidate and explicit contract paths required')
-        private = ('secret', 'token', 'credential', 'password', 'private',
-                   'apikey', 'api_key', '.env', '.pem', '.key', '.p12',
-                   'id_rsa', 'id_ed25519')
-        for path in paths:
-            if (not isinstance(path, str) or not 1 <= len(path) <= 240
-                    or not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', path)
-                    or any(part in ('', '.', '..', '.git') or part.startswith('-')
-                           or any(word in part.casefold() for word in private)
-                           for part in path.split('/'))
-                    or Path(path).suffix.casefold() not in
-                    {'.md', '.json', '.txt', '.toml', '.yaml', '.yml'}):
-                raise GitSafetyError('Unsafe explicit contract path')
-        if len(set(path.casefold() for path in paths)) != len(paths):
-            raise GitSafetyError('Duplicate contract paths')
+        if not isinstance(expected_sha, str) or not _SHA.fullmatch(expected_sha):
+            raise GitSafetyError('Exact candidate SHA required')
+        validate_contract_paths(paths)
         work = self.inspect(mission_id)
         if (work.base_sha != expected_sha
                 or self._git('status', '--porcelain', cwd=work.path)):
             raise GitSafetyError('Contract retrieval requires a clean exact worktree')
+        context = self._contract_context(work.path, expected_sha, paths)
+        if (self.inspect(mission_id) != work
+                or self._git('status', '--porcelain', cwd=work.path)):
+            raise GitSafetyError('Worktree changed during contract retrieval')
+        return context
+
+    def read_starting_contract_context(self, expected_sha: str,
+                                       paths: tuple[str, ...]) -> dict:
+        """Check exact starting rules in the canonical repository before creating a worktree."""
+        if not isinstance(expected_sha, str) or not _SHA.fullmatch(expected_sha):
+            raise GitSafetyError('Exact candidate SHA required')
+        validate_contract_paths(paths)
+        return self._contract_context(self.root, expected_sha, paths)
+
+    def _contract_context(self, root: Path, expected_sha: str,
+                          paths: tuple[str, ...]) -> dict:
         tree = self._git_bytes('--literal-pathspecs', 'ls-tree', '--full-tree', '-z',
-                               expected_sha, '--', *paths, cwd=work.path, local_only=True)
+                               expected_sha, '--', *paths, cwd=root, local_only=True)
         requested = {path.encode('ascii'): path for path in paths}
         blobs = {}
         for record in tree.split(b'\0'):
@@ -251,14 +276,14 @@ class GitWorktrees:
             blob = blobs[path]
             if blob not in contents:
                 size_text = self._git_bytes('cat-file', '-s', blob,
-                                            cwd=work.path, local_only=True).strip()
+                                            cwd=root, local_only=True).strip()
                 if not re.fullmatch(rb'[0-9]{1,9}', size_text):
                     raise GitSafetyError('Invalid contract size metadata')
                 size = int(size_text)
                 if not 0 < size <= limit - total:
                     raise GitSafetyError('Required contracts exceed context budget')
                 raw = self._git_bytes('cat-file', 'blob', blob,
-                                      cwd=work.path, local_only=True)
+                                      cwd=root, local_only=True)
                 if (len(raw) != size or hashlib.sha1(
                         f'blob {size}\0'.encode('ascii') + raw,
                         usedforsecurity=False).hexdigest() != blob):
@@ -276,9 +301,6 @@ class GitWorktrees:
                 raise GitSafetyError('Required contracts exceed context budget')
             documents.append({'path': path, 'git_blob_sha': blob, 'sha256': digest,
                               'utf8_bytes': size, 'content': text})
-        if (self.inspect(mission_id) != work
-                or self._git('status', '--porcelain', cwd=work.path)):
-            raise GitSafetyError('Worktree changed during contract retrieval')
         return {'repository': self.repository, 'commit': expected_sha,
                 'coverage': 'EXPLICIT_PATHS_ONLY', 'documents': documents,
                 'utf8_bytes': total, 'mutation_authorized': False}

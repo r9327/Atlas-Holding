@@ -205,7 +205,7 @@ def _project_contract_context(payload: dict) -> tuple[dict | None, int, frozense
         path, text = doc['path'], doc['content']
         if (not isinstance(path, str) or not 1 <= len(path) <= 240
                 or not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', path)
-                or any(part in ('', '.', '..', '.git') or part.startswith('-')
+                or any(part.casefold() in ('', '.', '..', '.git') or part.startswith('-')
                        or any(word in part.casefold() for word in _PRIVATE)
                        for part in path.split('/'))
                 or Path(path).suffix.casefold() not in

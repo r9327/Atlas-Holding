@@ -477,6 +477,7 @@ def configure_and_launch_engine(
     adapter_sha256: str, approved: bool, launch_approved: bool,
     model_name: str | None = None,
     embedded_python_pin: EmbeddedPythonRelease | None = None,
+    required_contract_paths: tuple[str, ...] | None = None,
 ):
     """Explicit first-run GUI handoff. No model/adapter is silently invented.
 
@@ -577,6 +578,7 @@ def configure_and_launch_engine(
         agent_argument_pins={str(selected.path): selected.sha256},
         mcp_runtime=embedded,
         mcp_release=embedded_python_pin,
+        required_contract_paths=required_contract_paths,
     )
     receipt = enroll_pinned_engine(request, approved=True)
     if not launch_approved:

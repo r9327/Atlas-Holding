@@ -11,7 +11,7 @@ import threading
 import time
 import unittest
 
-from holding.daemon_entry import Installation
+from holding.daemon_entry import BootstrapError, Installation
 from holding.roadmap_import import RoadmapImporter
 from holding.state_store import StateStore
 from holding.autonomy import StandingGrant
@@ -54,6 +54,13 @@ def git(root, *args):
 
 class OllamaServiceTests(unittest.TestCase):
     def test_pinned_installed_child_writes_only_isolated_worktree(self):
+        self._run_pinned_service(explicit_contract=False)
+
+    def test_pinned_installed_child_receives_exact_required_contract(self):
+        self._run_pinned_service(explicit_contract=True)
+
+    def _run_pinned_service(self, *, explicit_contract):
+        Handler.received.clear()
         try:
             server = ThreadingHTTPServer(('127.0.0.1', 11434), Handler)
         except OSError:
@@ -96,7 +103,23 @@ class OllamaServiceTests(unittest.TestCase):
                         str(script): hashlib.sha256(script.read_bytes()).hexdigest(),
                         str(config): hashlib.sha256(config.read_bytes()).hexdigest()},
                     'timeout_seconds': 8}
+                if explicit_contract:
+                    pinned.update(schema=7, github=None, mcp=None,
+                                  required_contract_paths=['README.md'], dashboard={
+                                      'executable': str(exe),
+                                      'executable_sha256': pinned['executable_sha256'],
+                                      'script': None, 'script_sha256': None,
+                                      'readonly': True,
+                                  })
                 install = root / 'install.json'
+                if explicit_contract:
+                    for invalid in ([], None, ['README.md', 'readme.md'], ['../README.md'],
+                                    ['.GIT/rules.md'], ['api_token.json'], ['README.md', []]):
+                        with self.subTest(invalid=invalid):
+                            install.write_text(json.dumps({**pinned,
+                                'required_contract_paths': invalid}))
+                            with self.assertRaisesRegex(BootstrapError, 'contract'):
+                                Installation.load(install)
                 install.write_text(json.dumps(pinned))
                 with Installation.load(install).build_service() as service:
                     self.assertEqual(service.start(), ())
@@ -110,8 +133,15 @@ class OllamaServiceTests(unittest.TestCase):
                 self.assertEqual(git(canonical, 'rev-parse', 'HEAD'), initial_sha)
                 self.assertEqual((root / 'worktrees' / 'job' / 'src' / 'generated.py').read_text(),
                                  'answer = 42\n')
-                self.assertEqual(json.loads(Handler.received[-1]['messages'][1]['content'])
-                                 ['requirements'], ['Add answer = 42 in src/generated.py'])
+                context = json.loads(Handler.received[-1]['messages'][1]['content'])
+                self.assertEqual(context['requirements'], ['Add answer = 42 in src/generated.py'])
+                if explicit_contract:
+                    self.assertEqual(context['project_contracts']['commit'], initial_sha)
+                    doc, = context['project_contracts']['documents']
+                    self.assertEqual((doc['path'], doc['content']), ('README.md', 'baseline'))
+                    self.assertNotIn('README.md', [x['path'] for x in context['source_files']])
+                else:
+                    self.assertNotIn('project_contracts', context)
         finally:
             server.shutdown()
             server.server_close()

@@ -15,6 +15,7 @@ import re
 import tempfile
 from typing import Mapping
 
+from .git_worktree import GitSafetyError, validate_contract_paths
 from .windows_runtime_payload import verify_runtime_payload, RuntimePayloadError
 from .embedded_python_stage import (EmbeddedPythonRelease, EmbeddedRuntimeStage,
                                     verify_staged_embedded_python)
@@ -44,6 +45,7 @@ class EngineEnrollmentRequest:
     agent_timeout_seconds: int = 600
     mcp_runtime: EmbeddedRuntimeStage | None = None
     mcp_release: EmbeddedPythonRelease | None = None
+    required_contract_paths: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,11 @@ def _validate(request: EngineEnrollmentRequest) -> None:
             or type(request.agent_timeout_seconds) is not int
             or not 1 <= request.agent_timeout_seconds <= 3600):
         raise EngineEnrollmentError("Invalid pinned repository or agent timeout")
+    if request.required_contract_paths is not None:
+        try:
+            validate_contract_paths(request.required_contract_paths)
+        except GitSafetyError as exc:
+            raise EngineEnrollmentError("Invalid trusted project contract scope") from exc
     if (not isinstance(request.agent_arguments, tuple)
             or len(request.agent_arguments) > 8
             or request.agent_argument_pins is None
@@ -238,7 +245,7 @@ def prepare_protected_engine_roots(
 
 
 def _document(request: EngineEnrollmentRequest) -> bytes:
-    # Exact key set matches Installation.load(schema=3) in PR #11.
+    # Exact key set matches Installation.load; legacy configs stay unchanged.
     config = {
         "schema": 6 if request.mcp_runtime is not None else 3,
         "database": str(request.install_root / "data" / "engine.sqlite"),
@@ -260,6 +267,9 @@ def _document(request: EngineEnrollmentRequest) -> bytes:
             "readonly": False,
         },
     }
+    if request.required_contract_paths is not None:
+        config.update(schema=7, mcp=None,
+                      required_contract_paths=list(request.required_contract_paths))
     if request.mcp_runtime is not None:
         runtime, release = request.mcp_runtime, request.mcp_release
         config["mcp"] = {

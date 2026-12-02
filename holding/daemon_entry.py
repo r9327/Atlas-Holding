@@ -17,7 +17,7 @@ import re
 import sys
 
 from .dashboard_session import DashboardSessionError, ViewerProgram
-from .git_worktree import GitWorktrees
+from .git_worktree import GitSafetyError, GitWorktrees, validate_contract_paths
 from .github_broker_protocol import (
     BrokerFilePin, BrokerGitPushControl, BrokerProcessConfig,
     GitHubBrokerProcessControl,
@@ -84,6 +84,7 @@ class Installation:
     github: GitHubInstallation | None = None
     dashboard: "DashboardInstallation | None" = None
     mcp: "McpInstallation | None" = None
+    required_contract_paths: tuple[str, ...] | None = None
 
     @staticmethod
     def _github_config(info: object) -> GitHubInstallation:
@@ -296,13 +297,30 @@ class Installation:
         base = {'schema','database','repository','canonical_root','workspace',
                 'health_directory','executable','executable_sha256','arguments',
                 'argument_sha256','timeout_seconds'}
+        extensions = {
+            1: set(),
+            2: {'github'},
+            3: {'github', 'dashboard'},
+            4: {'github', 'dashboard', 'mcp'},
+            5: {'github', 'dashboard', 'mcp'},
+            6: {'github', 'dashboard', 'mcp'},
+            7: {'github', 'dashboard', 'mcp', 'required_contract_paths'},
+        }
         if (not isinstance(info, dict) or type(info.get('schema')) is not int
-                or info['schema'] not in {1, 2, 3, 4, 5, 6}
-                or set(info) != (base if info['schema'] == 1 else
-                    base | {'github'} if info['schema'] == 2 else
-                    base | {'github', 'dashboard'} if info['schema'] == 3 else
-                    base | {'github', 'dashboard', 'mcp'})):
+                or info['schema'] not in extensions
+                or set(info) != base | extensions[info['schema']]):
             raise BootstrapError('Unknown installer schema or keys')
+        schema = info['schema']
+        contract_paths = None
+        if schema == 7:
+            raw_paths = info['required_contract_paths']
+            if type(raw_paths) is not list:
+                raise BootstrapError('Trusted contract paths must be an explicit list')
+            contract_paths = tuple(raw_paths)
+            try:
+                validate_contract_paths(contract_paths)
+            except GitSafetyError as exc:
+                raise BootstrapError('Invalid trusted project contract scope') from exc
         locations = {}
         for field in ('database','canonical_root','workspace','health_directory','executable'):
             raw = info[field]
@@ -344,23 +362,24 @@ class Installation:
             raise BootstrapError('Agent executable changed since onboarding')
         github = (
             cls._github_config(info['github'])
-            if info['schema'] in {2, 3, 4, 5, 6} and info['github'] is not None else None
+            if schema >= 2 and info['github'] is not None else None
         )
         # Schema v2 is GitHub-enabled only; schema v3 permits a local-only
         # viewer when no account is configured, without inventing authority.
-        if info['schema'] == 2 and github is None:
+        if schema == 2 and github is None:
             raise BootstrapError('GitHub schema requires configured broker')
         dashboard = (cls._dashboard_config(info['dashboard'])
-                     if info['schema'] in {3, 4, 5, 6} else None)
+                     if schema >= 3 else None)
         mcp = (cls._mcp_config(
                     info["mcp"],
-                    require_package_pin=info["schema"] in {5, 6},
-                    installed_companion=info["schema"] == 6,
+                    require_package_pin=schema >= 5,
+                    installed_companion=schema >= 6,
                     install_root=locations["database"].parent.parent)
-               if info["schema"] in {4, 5, 6} and info["mcp"] is not None else None)
+               if schema >= 4 and info["mcp"] is not None else None)
         return cls(locations['database'],info['repository'],locations['canonical_root'],
                    locations['workspace'],locations['health_directory'],exe,checksum,
-                   tuple(args),pins,float(info['timeout_seconds']),github,dashboard,mcp)
+                   tuple(args),pins,float(info['timeout_seconds']),github,dashboard,mcp,
+                   contract_paths)
 
     def build_service(self) -> HoldingService:
         git = GitWorktrees(self.canonical_root,self.workspace,self.repository)
@@ -377,7 +396,8 @@ class Installation:
         service = HoldingService.from_local_agent(
             ServiceSettings(self.database), program=program, git=git,
             health_directory=self.health_directory, online=lambda: False,
-            github_pr_observer=control)
+            github_pr_observer=control,
+            required_contract_paths=self.required_contract_paths)
         if control is not None:
             service.enable_git_push(
                 expected_account_id=self.github.account_id,
@@ -469,7 +489,6 @@ def _native_ipc_smoke(input_stream=None, *, output_stream=None) -> int:
 
 def _verify_installed_config(filename: Path) -> int:
     """Validate pinned config and canonical Git without starting the service."""
-    from .git_worktree import GitSafetyError
     try:
         installation = Installation.load(filename)
         GitWorktrees(
@@ -491,7 +510,6 @@ def _verify_installed_config(filename: Path) -> int:
 
 def _verify_installed_model_health(filename: Path) -> int:
     """Probe the exact pinned adapter/model without creating a mission."""
-    from .git_worktree import GitSafetyError
     from .process_agent import AgentProcessError, LocalProcessAgent
     try:
         installation = Installation.load(filename)
@@ -515,12 +533,16 @@ def _verify_installed_model_health(filename: Path) -> int:
         response = LocalProcessAgent(agent).request(
             "health", {}, cwd=installation.canonical_root,
         )
-        if response != {
-            "protocol": 1,
-            "action": "health",
-            "status": "ok",
-            "agent_ready": True,
-        }:
+        legacy_health = {
+            "protocol": 1, "action": "health", "status": "ok", "agent_ready": True,
+        }
+        contract_health = {**legacy_health, "project_contracts_v1": True}
+        if (response.get("agent_ready") is not True
+                or ("project_contracts_v1" in response
+                    and response["project_contracts_v1"] is not True)
+                or (response != contract_health
+                    and (installation.required_contract_paths is not None
+                         or response != legacy_health))):
             raise BootstrapError("Pinned model agent did not report exact health")
     except (BootstrapError, GitSafetyError, AgentProcessError, OSError,
             ValueError, TypeError):

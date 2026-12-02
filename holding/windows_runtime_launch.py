@@ -19,6 +19,7 @@ import subprocess
 import sys
 from typing import Mapping
 
+from .git_worktree import GitSafetyError, validate_contract_paths
 from .embedded_python_stage import EmbeddedPythonRelease, verify_staged_embedded_python
 from .windows_runtime_payload import (
     RuntimePayloadError, verify_runtime_payload,
@@ -121,8 +122,16 @@ def _read_config(spec: InstalledEngineSpec) -> None:
         raise RuntimeLaunchError("Installed engine config unreadable") from exc
     if (not isinstance(config, dict)
             or type(config.get("schema")) is not int
-            or config["schema"] not in (3, 6)):
-        raise RuntimeLaunchError("Installed engine requires config schema v3 or v6")
+            or config["schema"] not in (3, 6, 7)):
+        raise RuntimeLaunchError("Installed engine requires config schema v3, v6 or v7")
+    if config["schema"] == 7:
+        paths = config.get("required_contract_paths")
+        if type(paths) is not list or "mcp" not in config:
+            raise RuntimeLaunchError("Invalid installed project contract scope")
+        try:
+            validate_contract_paths(tuple(paths))
+        except GitSafetyError as exc:
+            raise RuntimeLaunchError("Invalid installed project contract scope") from exc
     dashboard = config.get("dashboard")
     if (not isinstance(dashboard, dict)
             or dashboard.get("executable") != str(
@@ -132,7 +141,7 @@ def _read_config(spec: InstalledEngineSpec) -> None:
             or dashboard.get("script_sha256") is not None
             or type(dashboard.get("readonly")) is not bool):
         raise RuntimeLaunchError("Installed viewer is not pinned to engine config")
-    if config["schema"] == 6:
+    if config["schema"] == 6 or (config["schema"] == 7 and config["mcp"] is not None):
         mcp = config.get("mcp")
         if (type(mcp) is not dict or set(mcp) != {
                 "interpreter", "interpreter_sha256", "package_root",

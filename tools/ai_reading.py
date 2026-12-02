@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -509,6 +510,12 @@ def verify_retrieval_receipt(root: Path, sha: str, task: str, paths: tuple[str, 
     does not establish a trusted project, mission, agent reading or runtime
     preflight, and it cannot authorize an edit even when the comparison agrees.
     """
+    _matching_retrieval_receipt(root, sha, task, paths, claimed, provider, lot_paths)
+
+
+def _matching_retrieval_receipt(root: Path, sha: str, task: str, paths: tuple[str, ...],
+                                claimed: bytes, provider: str,
+                                lot_paths: tuple[str, ...]) -> dict:
     if not isinstance(claimed, bytes) or not 0 < len(claimed) <= MAX_RECEIPT_BYTES:
         raise ReadingError("Invalid bounded retrieval receipt")
     try:
@@ -522,6 +529,7 @@ def verify_retrieval_receipt(root: Path, sha: str, task: str, paths: tuple[str, 
                          receipt=True)["retrieval_receipt"]
     if normalized != _canonical_receipt(expected):
         raise ReadingError("Retrieval receipt differs from pinned snapshot or scope")
+    return expected
 
 
 def main() -> int:
@@ -538,17 +546,47 @@ def main() -> int:
                         help="Compare selected contract blobs with an earlier exact commit")
     parser.add_argument("--lot", action="append", default=[],
                         help="Include an exact versioned roadmap document (repeatable)")
-    parser.add_argument("--receipt", action="store_true",
-                        help="Return exact document and section retrieval metadata")
+    receipts = parser.add_mutually_exclusive_group()
+    receipts.add_argument("--receipt", action="store_true",
+                          help="Include exact document and section retrieval metadata")
+    receipts.add_argument("--receipt-only", action="store_true",
+                          help="Emit only the compact JSON receipt for independent verification")
+    receipts.add_argument("--verify-receipt", action="store_true",
+                          help="Read receipt on stdin; require clean exact HEAD and resolved scope")
     args = parser.parse_args()
+    if (args.receipt_only or args.verify_receipt) and (
+            args.bootstrap or args.include_contracts or args.previous_sha is not None):
+        parser.error("Receipt-only modes cannot be combined with inventory output options")
     try:
+        if args.verify_receipt:
+            try:
+                claimed = sys.stdin.buffer.read(MAX_RECEIPT_BYTES + 2)
+                if len(claimed) == MAX_RECEIPT_BYTES + 1 and claimed.endswith(b"\n"):
+                    claimed = claimed[:-1]
+            except OSError as exc:
+                raise ReadingError("Could not read receipt from stdin") from exc
+            checked = _matching_retrieval_receipt(
+                ROOT, args.sha, args.task, tuple(args.path), claimed,
+                args.provider, tuple(args.lot))
+            if not (checked["head_matches"] and checked["worktree_clean"]
+                    and checked["scope_resolved"]):
+                raise ReadingError("Receipt requires clean exact HEAD and resolved scope")
+            print(json.dumps({"retrieval_comparison": "MATCHED",
+                              "commit": checked["commit"],
+                              "receipt_sha256": checked["receipt_sha256"],
+                              "runtime_preflight": "NOT_RUN",
+                              "mutation_authorized": False}))
+            return 0
         report = inventory(ROOT, args.sha, args.task, tuple(args.path), args.provider,
                            bootstrap=args.bootstrap, include_contracts=args.include_contracts,
                            previous_sha=args.previous_sha, lot_paths=tuple(args.lot),
-                           receipt=args.receipt)
+                           receipt=args.receipt or args.receipt_only)
     except ReadingError as exc:
         parser.exit(2, f"BLOCKED: {exc}\n")
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.receipt_only:
+        print(_canonical_receipt(report["retrieval_receipt"]).decode("ascii"))
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if all(report[key] for key in (
         "head_matches", "worktree_clean", "scope_resolved",
     )) else 2

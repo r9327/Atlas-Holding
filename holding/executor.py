@@ -38,23 +38,51 @@ class AuthorizedGit:
                 raise GitSafetyError(f'No active {op} permission for exact repository')
 
     def create(self, mission_id: str) -> Worktree:
-        self._require(mission_id, 'code')
+        return self._create(mission_id, None)[0]
+
+    def create_with_contracts(self, mission_id: str,
+                              paths: tuple[str, ...]) -> tuple[Worktree, dict]:
+        tree, context = self._create(mission_id, paths)
+        if context is None:
+            raise GitSafetyError('Required project context unavailable')
+        return tree, context
+
+    def _create(self, mission_id: str,
+                paths: tuple[str, ...] | None) -> tuple[Worktree, dict | None]:
+        operations = ('code', 'commit') if paths is not None else ('code',)
+        self._require(mission_id, *operations)
         key = 'worktree-create-v1'
         self.git.inspect_canonical()
         base = self.git._git('rev-parse', '--verify', 'refs/heads/main^{commit}')
         old = self.journal.get(mission_id, key)
         if old:
             if old.status == 'APPLIED' and self.journal.inspect_recovery(mission_id, key) == 'APPLIED':
-                return self.git.inspect(mission_id)
+                tree = self.git.inspect(mission_id)
+                if paths is None:
+                    return tree, None
+                if old.base_sha != base:
+                    raise GitSafetyError('Protected base changed since contract preflight')
+                context = self.git.read_contract_context(mission_id, tree.base_sha, paths)
+                if tree.base_sha != base:
+                    starting = self.git.read_starting_contract_context(base, paths)
+                    if context['documents'] != starting['documents']:
+                        raise GitSafetyError('Worktree no longer matches starting project contracts')
+                return tree, context
             raise GitSafetyError('Unfinished or modified worktree requires recovery inspection')
+        context = (self.git.read_starting_contract_context(base, paths)
+                   if paths is not None else None)
+        if context is not None:
+            # The read-only contract check is not execution permission.
+            self._require(mission_id, *operations)
         self.journal.prepare(mission_id, key, 'CREATE',
                              intent={'base': 'main'}, base_sha=base)
-        tree = self.git.create(mission_id)
+        tree = (self.git.create(mission_id, expected_sha=base) if context is not None
+                else self.git.create(mission_id))
         self.lease.assert_owned()
         if tree.base_sha != base:
             raise GitSafetyError('Created worktree at unexpected base SHA')
         self.journal.applied(mission_id, key, base)
-        return tree
+        return tree, context
 
     def commit(self, mission_id: str, paths: tuple[str, ...], message: str,
                *, operation_key: str | None = None) -> str:

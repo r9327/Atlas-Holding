@@ -2,7 +2,7 @@
 Date : 02/12/2026 · Statut : PARTIAL — lecture et reçus consultatifs, compaction non activée · Risque : HIGH (règles et validation, pas de permission nouvelle).
 
 ## Résultat visé et limites
-Réduire le temps entre le premier ordre et le premier acte de développement pertinent, ainsi que les tokens et appels de lecture, sans réduire la qualité, les exigences, le niveau de preuve ou les contrôles existants. Priorité indépendante d'Opti V3, sans attendre la fin des autres PR. Une seule autorité par obligation, pas de deuxième routeur, moteur de validation, mémoire, registre ou workflow CI. Ne pas traiter le symptôme iOS comme cause démontrée; mesurer séparément latence réseau, fournisseur, outils et contexte. Aucune migration Doctor, refonte runtime, nouvelle dépendance obligatoire, dépense, permission ou modification de ruleset dans ce lot.
+Réduire le temps entre le premier ordre et le premier acte de développement pertinent, ainsi que les tokens et appels de lecture, sans réduire la qualité, les exigences, le niveau de preuve ou les contrôles existants. Cette PR est autonome sur la branche principale. Les PR voisines sont des points de compatibilité, pas des dépendances ni des prérequis de fusion. Une seule autorité par obligation, pas de deuxième routeur, moteur de validation, mémoire, registre ou workflow CI. Ne pas traiter le symptôme iOS comme cause démontrée; mesurer séparément latence réseau, fournisseur, outils et contexte. Aucune migration Doctor, refonte runtime, nouvelle dépendance obligatoire, dépense, permission ou modification de ruleset dans ce lot.
 
 ## Architecture minimale
 1. Point d'entrée unique : AGENTS.md court, avec autorité, interdits essentiels, procédure avant mutation et renvoi vers le routeur canonique. Les entrées fournisseurs pointent dessus/vers AI_ENTRYPOINT.md selon les contraintes existantes; pas de copie de politique.
@@ -137,3 +137,36 @@ contrats par les propriétaires et le raccord fonctionnel de #65 restent
 à qualifier. Les essais A/B incluant Codex/Work n'ont pas été lancés lors
 de cette reprise; Windows natif et inférence Ollama réelle restent
 distincts des essais sur doubles.
+
+
+### Préflight autonome et démarrage configuré
+
+Le moteur accepte une configuration d'installation v7, créée par le circuit
+d'enrôlement existant lorsque le propriétaire lui fournit
+`required_contract_paths` pour le dépôt canonique. Les anciens formats
+restent compatibles ; aucun chemin n'est choisi par le modèle, par la roadmap
+ou par une autre branche. Ce mode valide la sélection explicite, sans prétendre
+inventorier toutes les obligations transverses d'un projet.
+
+Avant de créer une branche de mission, le préflight Git valide les documents
+au SHA de base (documents réguliers, UTF-8, tailles, empreintes). Un échec ne
+crée ni branche ni entrée de création dans le journal. Le daemon revérifie les
+autorisations et refuse une base déplacée. Reprendre sur une branche de mission
+ne réutilise pas un ancien reçu : les documents sont relus au SHA du worktree,
+et une base canonique déplacée ou une règle changée bloque le parcours configuré.
+Le test d'intégration exerce l'installation et le vrai daemon avec un faux
+serveur Ollama local ; les essais Windows natifs et fournisseur restent séparés.
+
+Pour comparer indépendamment un reçu avant édition, utiliser le même SHA,
+le même type de tâche, les mêmes chemins, fournisseurs et lots sur les deux
+commandes. Garder le reçu hors du worktree pour ne pas rendre celui-ci sale :
+
+```text
+python -B -X utf8 -m tools.ai_reading --sha SHA --task structural --path holding/code_worker.py --lot docs/roadmap/AI_READING_P0.md --receipt-only
+python -B -X utf8 -m tools.ai_reading --sha SHA --task structural --path holding/code_worker.py --lot docs/roadmap/AI_READING_P0.md --verify-receipt
+```
+
+La deuxième commande lit sur stdin le JSON généré par la première. Un scope
+différent, un arbre sale, un SHA obsolète ou un reçu modifié aboutissent à un
+blocage, pas à une autorisation. Le contrôle n'atteste pas que l'agent a lu ou
+appliqué les documents.

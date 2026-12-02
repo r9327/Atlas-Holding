@@ -118,7 +118,9 @@ print(json.dumps(result))
         with self.assertRaisesRegex(CodePlanError, 'Required project context unavailable'):
             worker(Mission('job', REPO))
         self.assertEqual(calls, ['health'])
-        self.assertFalse((self.root / 'trees' / 'job' / 'src' / 'feature.py').exists())
+        self.assertFalse((self.root / 'trees' / 'job').exists())
+        self.assertEqual(git(self.canonical, 'branch', '--list', 'holding/job'), '')
+        self.assertIsNone(self.actor.journal.get('job', 'worktree-create-v1'))
 
     def test_configured_contract_rejects_legacy_adapter_before_generation(self):
         worker = self.worker(self.plan())
@@ -144,6 +146,31 @@ print(json.dumps(result))
                     sha = worker(Mission('job', REPO))
                     self.assertEqual(sha, git(work, 'rev-parse', 'HEAD'))
                     self.assertTrue((work / 'src' / 'feature.py').is_file())
+
+    def test_resumed_contract_preflight_refuses_a_moved_protected_base(self):
+        worker = self.worker(self.plan(), contract_mode='ack')
+        worker.required_contract_paths = ('README.md',)
+        work = self.actor.create('job')
+        (self.canonical / 'README.md').write_text('new canonical rules')
+        git(self.canonical, 'add', 'README.md')
+        git(self.canonical, 'commit', '-m', 'change project rules')
+        with self.assertRaisesRegex(CodePlanError, 'Required project context unavailable') as exc:
+            worker(Mission('job', REPO))
+        self.assertIn('Protected base changed', str(exc.exception.__cause__))
+        self.assertEqual(git(work.path, 'rev-parse', 'HEAD'), work.base_sha)
+        self.assertFalse((work.path / 'src' / 'feature.py').exists())
+
+    def test_resumed_contract_preflight_rejects_worktree_local_rule_drift(self):
+        worker = self.worker(self.plan(), contract_mode='ack')
+        worker.required_contract_paths = ('README.md',)
+        work = self.actor.create('job')
+        (work.path / 'README.md').write_text('not the canonical rules')
+        git(work.path, 'add', 'README.md')
+        git(work.path, 'commit', '-m', 'replace project rules')
+        with self.assertRaisesRegex(CodePlanError, 'Required project context unavailable') as exc:
+            worker(Mission('job', REPO))
+        self.assertIn('starting project contracts', str(exc.exception.__cause__))
+        self.assertFalse((work.path / 'src' / 'feature.py').exists())
 
     def test_real_local_agent_creates_exact_git_commit_not_done(self):
         worker=self.worker(self.plan())

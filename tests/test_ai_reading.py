@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -456,6 +457,49 @@ class ReadingInventoryTests(unittest.TestCase):
         with patch.object(ai_reading, "MAX_RECEIPT_BYTES", 16):
             with self.assertRaises(ReadingError):
                 verify_retrieval_receipt(*args, b" " * 17)
+
+    def receipt_cli(self, *args, supplied=b"", sha=None, path="holding/engine.py"):
+        return subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", "-c",
+             "from pathlib import Path; import sys; from tools import ai_reading as cli; "
+             "cli.ROOT = Path(sys.argv.pop(1)); raise SystemExit(cli.main())",
+             str(self.root), "--sha", sha or self.sha, "--task", "localized_fix",
+             "--path", path, "--lot", "docs/roadmap/ACTIVE.md", *args],
+            cwd=Path(ai_reading.__file__).resolve().parents[1],
+            input=supplied, capture_output=True, timeout=15)
+
+    def test_cli_verifies_a_standalone_receipt_without_granting_write(self):
+        emitted = self.receipt_cli("--receipt-only")
+        self.assertEqual(emitted.returncode, 0, emitted.stderr)
+        receipt = json.loads(emitted.stdout)
+        self.assertNotIn("contract_texts", receipt)
+        verified = self.receipt_cli("--verify-receipt", supplied=emitted.stdout)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        result = json.loads(verified.stdout)
+        self.assertEqual(result["receipt_sha256"], receipt["receipt_sha256"])
+        self.assertEqual(result["retrieval_comparison"], "MATCHED")
+        self.assertEqual(result["runtime_preflight"], "NOT_RUN")
+        self.assertFalse(result["mutation_authorized"])
+        for supplied, path in (
+                (emitted.stdout, "holding/mcp_policy.py"),
+                (b'{"injected":true}', "holding/engine.py"),
+                (b" " * (ai_reading.MAX_RECEIPT_BYTES + 2), "holding/engine.py")):
+            with self.subTest(path=path, size=len(supplied)):
+                blocked = self.receipt_cli("--verify-receipt", supplied=supplied,
+                                           path=path)
+                self.assertEqual(blocked.returncode, 2)
+                self.assertEqual(blocked.stdout, b"")
+
+    def test_cli_blocks_even_a_matching_dirty_or_unknown_receipt(self):
+        for path in ("missing.py", "holding/engine.py"):
+            if path == "holding/engine.py":
+                self.write("untracked.md", "dirty")
+            emitted = self.receipt_cli("--receipt-only", path=path)
+            self.assertEqual(emitted.returncode, 2)
+            matching = self.receipt_cli("--verify-receipt", path=path,
+                                        supplied=emitted.stdout)
+            self.assertEqual(matching.returncode, 2)
+            self.assertIn(b"clean exact HEAD and resolved scope", matching.stderr)
 
     def test_git_environment_cannot_redirect_snapshot(self):
         other = self.root / "other"
