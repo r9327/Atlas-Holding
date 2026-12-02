@@ -412,6 +412,63 @@ class LocalServiceMissionTests(unittest.TestCase):
         self.assertEqual(invoke("run-local", "--once")["action"], "DONE")
         self.assertTrue(invoke("control-local", "closure")["ready"])
 
+    def test_amend_local_direction_preserves_completed_proof_and_grant(self):
+        from holding.roadmap_replan import SafeRoadmapReplanner
+        with self.control() as control:
+            control.import_roadmap(self.plan(), source="initial")
+        self.authorize()
+        with self.service() as service:
+            service.start()
+            self.assertEqual(service.engine.tick().action, "DONE")
+            receipt = service.engine.store.local_service_receipt("first")
+        with self.control() as control:
+            prior_grants = control.store._grants()
+            doc = json.loads(self.plan())
+            doc["missions"][1]["priority"] = 10
+            third = {**doc["missions"][1], "id": "third", "depends_on": ["second"]}
+            delta = {**doc, "missions": [doc["missions"][1], third]}
+            preview = control.preview_roadmap_direction(json.dumps(delta))
+            self.assertEqual(preview.revised, ("second",))
+            self.assertEqual(preview.added, ("third",))
+            self.assertFalse(preview.applied)
+            self.assertEqual(len(control.store.missions()), 2)
+            result = control.append_roadmap_direction(json.dumps(delta), source="new-direction")
+            self.assertTrue(result.applied)
+            self.assertEqual(control.store._grants(), prior_grants)
+            self.assertEqual(control.store.local_service_receipt("first"), receipt)
+            self.assertEqual(len(SafeRoadmapReplanner(control.store).history("second")), 1)
+            self.assertFalse(control.append_roadmap_direction(json.dumps(delta), source="replay").applied)
+            with self.assertRaises(StoreError):
+                control.amend_roadmap(self.plan(), source="omitted-third")
+            delta["project_digest"] = "0" * 64
+            with self.assertRaises(StoreError):
+                control.preview_roadmap_direction(json.dumps(delta))
+        with self.service() as service:
+            service.start()
+            self.assertEqual(service.engine.tick().action, "DONE")
+            self.assertEqual(service.engine.tick().action, "DONE")
+            self.assertEqual(service.engine.tick().action, "COMPLETE")
+
+    def test_local_recovered_ready_contract_cannot_be_rewritten(self):
+        with self.control() as control:
+            control.import_roadmap(self.plan(), source="initial")
+        self.authorize()
+        with self.service() as service:
+            service.start()
+            store = service.engine.store
+            owner = service.engine.lease.owner
+            self.assertEqual(store.claim_next(online=False, lease_owner=owner).mission_id, "first")
+            with store._transaction():
+                store._transition("first", "RUNNING", "RECOVERY_REQUIRED", "test interruption")
+            self.assertEqual(store.recover_local_services(lease_owner=owner), ("first",))
+            self.assertEqual(store.mission("first").state, "READY")
+            revised = json.loads(self.plan())
+            revised["missions"][0]["priority"] = 10
+            with self.control() as control:
+                with self.assertRaisesRegex(StoreError, "ALREADY_STARTED"):
+                    control.amend_roadmap(json.dumps(revised), source="unsafe")
+            self.assertEqual(service.engine.tick().action, "DONE")
+
     def test_pause_and_revoke_do_not_start_documents(self):
         with self.control() as control:
             control.import_roadmap(self.plan(), source="test")

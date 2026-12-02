@@ -121,6 +121,29 @@ def _parse_missions(doc: dict[str, Any], *,
     return tuple(jobs), specifications
 
 
+def parse_scoped_roadmap(store: StateStore, raw: str, *, incremental: bool = False):
+    """Single exact project boundary for initial import and safe amendments."""
+    if not isinstance(raw, str):
+        raise StoreError("Roadmap must be text and <= 2 MiB")
+    try:
+        if len(raw.encode("utf-8")) > MAX_ROADMAP_BYTES:
+            raise StoreError("Roadmap UTF-8 input exceeds 2 MiB")
+    except UnicodeError as exc:
+        raise StoreError("Roadmap contains invalid Unicode") from exc
+    local = store.local_resource is not None
+    if local:
+        try:
+            doc = parse_local_document_roadmap(raw, store.local_resource)
+        except LocalServiceError as exc:
+            raise StoreError(str(exc)) from exc
+    else:
+        doc = _document(raw)
+        store.require_project_repository(doc["repo"])
+    jobs, specs = _parse_missions(doc, allow_external_dependencies=incremental, local=local)
+    canonical = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return doc, jobs, specs, hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class RoadmapImporter:
     """Stores roadmap metadata and missions in ONE SQLite transaction.
 
@@ -136,26 +159,7 @@ class RoadmapImporter:
     def import_text(self, raw: str, *, source: str) -> ImportResult:
         if not isinstance(source, str) or not source.strip() or len(source) > 500:
             raise StoreError('Roadmap provenance is required')
-        if not isinstance(raw, str) or len(raw) > MAX_ROADMAP_BYTES:
-            raise StoreError('Roadmap must be text and <= 2 MiB')
-        try:
-            if len(raw.encode('utf-8')) > MAX_ROADMAP_BYTES:
-                raise StoreError('Roadmap UTF-8 input exceeds 2 MiB')
-        except UnicodeError as exc:
-            raise StoreError('Roadmap contains invalid Unicode') from exc
-        if self.store.local_resource is None:
-            doc = _document(raw)
-            self.store.require_project_repository(doc["repo"])
-            local = False
-        else:
-            try:
-                doc = parse_local_document_roadmap(raw, self.store.local_resource)
-            except LocalServiceError as exc:
-                raise StoreError(str(exc)) from exc
-            local = True
-        jobs, specs = _parse_missions(doc, local=local)
-        canonical = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-        digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+        doc, jobs, specs, digest = parse_scoped_roadmap(self.store, raw)
         with self.store._transaction():
             existing = self.store.db.execute('SELECT version FROM roadmap_versions WHERE digest=?', (digest,)).fetchone()
             if existing is not None:

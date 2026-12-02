@@ -41,6 +41,12 @@ def main(argv: list[str] | None = None) -> int:
     local_plan.add_argument("name")
     local_plan.add_argument("--expected-digest", required=True)
     local_plan.add_argument("file", type=Path)
+    for action in ("amend-local-roadmap", "append-local-direction"):
+        revision = actions.add_parser(action)
+        revision.add_argument("name")
+        revision.add_argument("--expected-digest", required=True)
+        revision.add_argument("file", type=Path)
+        revision.add_argument("--preview", action="store_true")
     local_grant = actions.add_parser("authorize-local-documents")
     local_grant.add_argument("name")
     local_grant.add_argument("--expected-digest", required=True)
@@ -130,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise ProjectRegistryError(str(exc)) from exc
             out = {"status": "EXPORTED", "project": args.name, "profile_digest": args.expected_digest,
                    "mission_certified": False, **asdict(result)}
-        elif args.action in {"import-local-roadmap", "authorize-local-documents", "local-receipt", "run-local", "control-local"}:
+        elif args.action in {"import-local-roadmap", "amend-local-roadmap", "append-local-direction",
+                             "authorize-local-documents", "local-receipt", "run-local", "control-local"}:
             from dataclasses import asdict
             from .control import ControlPlane
             from .state_store import StoreError
@@ -148,14 +155,23 @@ def main(argv: list[str] | None = None) -> int:
                         out = asdict(outcome)
                 else:
                     with ControlPlane.for_project(registry, args.name, expected_digest=args.expected_digest) as control:
-                        if args.action == "import-local-roadmap":
+                        if args.action in {"import-local-roadmap", "amend-local-roadmap", "append-local-direction"}:
                             if args.file.is_symlink() or not args.file.is_file():
                                 raise StoreError("Existing regular roadmap file required")
                             with args.file.open("rb") as stream:
                                 raw = stream.read(MAX_ROADMAP_BYTES + 1)
                             if len(raw) > MAX_ROADMAP_BYTES:
                                 raise StoreError("Roadmap exceeds intake limit")
-                            out = asdict(control.import_roadmap(raw.decode("utf-8"), source="operator:local-roadmap"))
+                            raw_text = raw.decode("utf-8")
+                            if args.action == "import-local-roadmap":
+                                result = control.import_roadmap(raw_text, source="operator:local-roadmap")
+                            elif args.action == "amend-local-roadmap":
+                                result = (control.preview_roadmap_change(raw_text) if args.preview else
+                                          control.amend_roadmap(raw_text, source="operator:local-amendment"))
+                            else:
+                                result = (control.preview_roadmap_direction(raw_text) if args.preview else
+                                          control.append_roadmap_direction(raw_text, source="operator:local-direction"))
+                            out = asdict(result)
                         elif args.action == "authorize-local-documents":
                             import time
                             if not args.revoke and args.expires_epoch <= int(time.time()):

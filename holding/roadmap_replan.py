@@ -14,7 +14,7 @@ import time
 
 from .autonomy import Mission, choose_next
 from .roadmap_import import (
-    MAX_ROADMAP_BYTES, _document, _parse_missions,
+    MAX_ROADMAP_BYTES, parse_scoped_roadmap,
 )
 from .schema import ROADMAP_AMENDMENT_SCHEMA, apply_schema
 from .state_store import StateStore, StoreError
@@ -55,22 +55,13 @@ class SafeRoadmapReplanner:
         if names != {'roadmap_versions', 'mission_specs'}:
             raise StoreError("Import an initial roadmap before using replan")
 
-    @staticmethod
-    def _parse(raw: str, *, incremental: bool = False):
-        if not isinstance(raw, str):
-            raise StoreError("Roadmap revision must be text")
-        try:
-            if len(raw.encode("utf-8")) > MAX_ROADMAP_BYTES:
-                raise StoreError("Roadmap revision exceeds 2 MiB")
-        except UnicodeError as exc:
-            raise StoreError("Invalid roadmap text encoding") from exc
-        doc = _document(raw)
-        jobs, specs = _parse_missions(
-            doc, allow_external_dependencies=incremental)
-        digest = hashlib.sha256(json.dumps(
-            doc, sort_keys=True, ensure_ascii=False,
-            separators=(",", ":")).encode()).hexdigest()
-        return doc, jobs, specs, digest
+    def _parse(self, raw: str, *, incremental: bool = False):
+        return parse_scoped_roadmap(self.store, raw, incremental=incremental)
+
+    def _version(self, repo: str) -> int:
+        return self.store.db.execute(
+            "SELECT COALESCE(MAX(version),0) FROM roadmap_versions WHERE repo=?", (repo,)
+        ).fetchone()[0]
 
     def _classify(self, doc, jobs, specs, digest):
         existing_digest = self.store.db.execute(
@@ -116,6 +107,12 @@ class SafeRoadmapReplanner:
             elif (prior.state != "READY" or prior.candidate_sha
                   or prior.evidence_sha or prior.failures_without_progress):
                 blocked.append(f"ALREADY_STARTED:{job.id}")
+            elif self.store.local_resource is not None and self.store.db.execute(
+                    "SELECT 1 FROM events WHERE mission_id=? AND event='MISSION_CLAIMED' LIMIT 1",
+                    (job.id,)).fetchone():
+                # Recovery or deferral can return a partially exporting local
+                # mission to READY. Its original source contract remains pinned.
+                blocked.append(f"ALREADY_STARTED:{job.id}")
             elif self.store.db.execute(
                     "SELECT count(*) FROM sqlite_master WHERE type='table' "
                     "AND name='git_operations'").fetchone()[0] and self.store.db.execute(
@@ -150,7 +147,6 @@ class SafeRoadmapReplanner:
     def preview(self, raw: str) -> ReplanResult:
         self._require_existing_roadmap()
         doc, jobs, specs, digest = self._parse(raw)
-        self.store.require_project_repository(doc["repo"])
         return self._classify(doc, jobs, specs, digest)
 
     def history(self, mission_id: str, *, limit: int = 20,
@@ -192,11 +188,11 @@ class SafeRoadmapReplanner:
                 digest, spec, row["archived_epoch"]))
         return tuple(revisions)
 
-    def _expand_direction(self, raw: str) -> tuple[str, str]:
+    def _expand_direction(self, raw: str) -> tuple[str, str, int]:
         """Merge explicit incremental requirements with all stored prior work."""
         self._require_existing_roadmap()
         doc, _jobs, specifications, delta_digest = self._parse(raw, incremental=True)
-        self.store.require_project_repository(doc["repo"])
+        prior_version = self._version(doc["repo"])
         merged: dict[str, dict] = {}
         stored_goals: set[str] = set()
         for row in self.store.db.execute(
@@ -225,7 +221,12 @@ class SafeRoadmapReplanner:
             mission = json.loads(encoded)
             mission.pop("project_goal", None)
             merged[mid] = mission
-        expanded_doc = {"repo": doc["repo"], "missions": list(merged.values())}
+        if self.store.local_resource is not None:
+            expanded_doc = {"schema": "local-service-roadmap/v1",
+                            "project_digest": self.store.project_scope.digest,
+                            "missions": list(merged.values())}
+        else:
+            expanded_doc = {"repo": doc["repo"], "missions": list(merged.values())}
         effective_goal = new_goal if new_goal is not None else old_goal
         if effective_goal is not None:
             expanded_doc["project_goal"] = effective_goal
@@ -233,28 +234,31 @@ class SafeRoadmapReplanner:
                               separators=(",", ":"))
         if len(expanded.encode("utf-8")) > MAX_ROADMAP_BYTES:
             raise StoreError("Expanded roadmap exceeds 2 MiB")
-        return expanded, delta_digest
+        return expanded, delta_digest, prior_version
 
     def preview_direction(self, raw: str) -> ReplanResult:
         """Read-only classification of a new user direction."""
-        expanded, _ = self._expand_direction(raw)
+        expanded, _, _ = self._expand_direction(raw)
         return self.preview(expanded)
 
     def append_direction(self, raw: str, *, source: str) -> ReplanResult:
         """Add goals without re-sending or dropping any previous roadmap lot."""
-        expanded, delta_digest = self._expand_direction(raw)
+        if not isinstance(source, str) or not source.strip():
+            raise StoreError("Auditable roadmap revision provenance is required")
+        expanded, delta_digest, version = self._expand_direction(raw)
         provenance = f"{source} delta_sha256:{delta_digest}"
         if len(provenance) > 500:
             raise StoreError("Direction source provenance exceeds 500 characters")
-        return self.apply(expanded, source=provenance)
+        return self.apply(expanded, source=provenance, _expected_version=version)
 
-    def apply(self, raw: str, *, source: str) -> ReplanResult:
+    def apply(self, raw: str, *, source: str, _expected_version: int | None = None) -> ReplanResult:
         self._require_existing_roadmap()
         if not isinstance(source, str) or not source.strip() or len(source) > 500:
             raise StoreError("Auditable roadmap revision provenance is required")
         doc, jobs, specs, digest = self._parse(raw)
-        self.store.require_project_repository(doc["repo"])
         with self.store._transaction():
+            if _expected_version is not None and self._version(doc["repo"]) != _expected_version:
+                raise StoreError("Concurrent roadmap direction changed; retry from current version")
             plan = self._classify(doc, jobs, specs, digest)
             if plan.blocked:
                 raise StoreError("Roadmap amendment conflicts: " +

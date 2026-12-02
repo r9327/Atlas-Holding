@@ -95,7 +95,12 @@ refuse explicitement les preuves locales tant que son contrat n'est pas
 étendu. La couverture et la clôture locales utilisent le reçu
 `LOCAL_ARTIFACT_RECEIPT_SHA256` et le verdict `ALL_LOCAL_ARTIFACTS_VERIFIED`,
 jamais une certification GitHub. Le bilan revérifie les exports et échoue
-si un artefact a changé. L'amendement local reste à raccorder.
+si un artefact a changé. Les amendements et directions incrémentales locaux
+réutilisent le replan transactionnel : `amend-local-roadmap` / `append-local-direction`
+NAME --expected-digest DIGEST FILE [--preview]. Une mission locale déjà claimée
+reste épinglée même si sa récupération la ramène à READY ; aucun grant ou
+reçu acquis n'est modifié. Une direction concurrente doit être recalculée
+si la version de base a changé pendant sa préparation.
 Premier service hors Git invoqué explicitement par l'opérateur :
 `project_registry_cli --root PATH import-documents NAME --expected-digest SHA256`.
 Réutilise le Documentaliste existant sur `workspace/` vers `artifacts/`,
