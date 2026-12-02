@@ -1,5 +1,9 @@
 # PR 09 — EXE Windows installable et sortie finale (IMPLEMENTATION PARTIELLE)
 
+## Position dans l'ordre actif des PR — 02/12/2026
+
+La [séquence canonique de #65](https://github.com/r9327/Atlas-Holding/blob/feat/holding-universal-hub-64/ROADMAP.md#ordre-de-réalisation) gouverne le développement : capacités et intelligence avant présentation. Étape 10, dernière PR de livraison : assembler, installer, certifier et distribuer seulement après la recette #65 et les preuves applicables de #60/#61/#63. Le diagnostic Doctor et les préparatifs indépendants peuvent avancer immédiatement, mais ni certification finale prématurée ni publication. L'ordre interne et toutes les exigences de cette PR restent conservés ; l'ordre de fusion suit les dépendances réelles et les certifications exact-SHA.
+
 ## État technique
 
 `holding/release_evidence.py` valide un manifeste exact-SHA sans construire ni
