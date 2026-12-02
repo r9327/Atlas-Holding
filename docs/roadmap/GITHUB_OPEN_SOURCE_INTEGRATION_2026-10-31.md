@@ -155,6 +155,17 @@ OS-L01 Baseline + préflight
 
 Les modules indépendants avancent même si un outil manque. L'ordre relatif OS-L04/OS-L05 peut être ajusté si l'instrumentation est nécessaire pour mesurer un test ; chaque lot conserve ses critères d'entrée.
 
+## Implémentation partielle OS-L01 — préflight par worker
+
+Le propriétaire `holding/mcp_local_inventory.py` produit désormais
+`inspect_worker_tools` à partir du registre canonique et des pins
+fournis par l'hôte. Les observations sont liées au worker et ne
+déduisent aucun READY ni grant. L'intégrité binaire est bornée à la
+taille initiale plus un octet (croissance concurrente refusée), avec
+contrôle reparse point et métadonnées. Tests ciblés ajoutés ; aucune
+installation OSS, licence qualifiée, exécution de serveur tiers ou
+baseline native n'est revendiquée. OS-L01 reste PARTIAL.
+
 ## Critères d'acceptation transversaux (OS-AC01 à OS-AC14)
 
 - [ ] OS-AC01 : tous les **21 IDs OSS-01 à OSS-21** figurent une seule fois, avec URL officielle, owner canonique, priorité, stratégie et test.
