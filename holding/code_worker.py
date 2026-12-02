@@ -32,11 +32,17 @@ _PROTECTED_TERMS = ('doctor', 'security', 'permission', 'authorization',
                     'authentication', 'credential', 'signature', 'certif',
                     'workflow', 'policy', 'secrets', 'token', 'gate')
 _PROTECTED_COMPONENTS = {'tests', 'test', '.github', 'holding', 'ci', 'certification'}
+_PROTECTED_RULE_FILES = frozenset({
+    'agents.md', 'ai_entrypoint.md', 'zero_trust_rules.md',
+    'development_guardrails.md', 'agent_operating_contract.md',
+    'claude.md', 'copilot-instructions.md', 'ai_context.md', 'graphify.md',
+})
 
 
 def _protected_patch_path(path: Path) -> bool:
     parts = [part.casefold() for part in path.parts]
-    return (any(part in _PROTECTED_COMPONENTS for part in parts) or
+    return (any(part in _PROTECTED_COMPONENTS or part in _PROTECTED_RULE_FILES
+                for part in parts) or
             any(term in part for part in parts for term in _PROTECTED_TERMS) or
             any(part.startswith(('test_', 'ci_')) or part in ('conftest.py', 'tox.ini') for part in parts))
 
@@ -50,10 +56,19 @@ class LocalCodeWorker:
     """Call a preinstalled local agent, validate patch files, commit via leased Git."""
 
     def __init__(self, authorized_git: AuthorizedGit, agent: LocalProcessAgent,
-                 *, health_directory: Path, github_pr_observer=None):
+                 *, health_directory: Path, github_pr_observer=None,
+                 required_contract_paths: tuple[str, ...] | None = None):
         if (github_pr_observer is not None
                 and not callable(getattr(github_pr_observer, "observe_open_prs", None))):
             raise CodePlanError("Invalid trusted GitHub PR observer")
+        if (required_contract_paths is not None
+                and (type(required_contract_paths) is not tuple
+                     or not required_contract_paths
+                     or any(not isinstance(path, str) for path in required_contract_paths))):
+            raise CodePlanError('Trusted explicit contract scope required')
+        # The trusted project owner selects these paths; mission/model data
+        # never supplies them. None is the legacy, unqualified context path.
+        self.required_contract_paths = required_contract_paths
         self.github_pr_observer = github_pr_observer
         self.git = authorized_git
         self.agent = agent
@@ -171,6 +186,12 @@ class LocalCodeWorker:
         # context is advisory and cannot waive independent QA or skip a task.
         if self.git.git._git('rev-parse', 'HEAD', cwd=worktree.path) != worktree.base_sha:
             raise CodePlanError('Worktree HEAD moved before existing-code discovery')
+        if self.required_contract_paths is not None:
+            try:
+                request['project_contracts'] = self.git.git.read_contract_context(
+                    mission.id, worktree.base_sha, self.required_contract_paths)
+            except GitSafetyError as exc:
+                raise CodePlanError('Required project context unavailable') from exc
         def read_git(*args: str) -> str:
             return self.git.git._git(*args, cwd=worktree.path)
         try:
@@ -250,10 +271,16 @@ class LocalCodeWorker:
         if self.git.git._git('status', '--porcelain', cwd=worktree.path):
             raise CodePlanError('Agent modified worktree instead of proposing a patch')
         self.git.git.inspect_canonical()
+        if self.git.git.inspect(mission.id) != worktree:
+            raise CodePlanError('Worktree identity changed during model generation')
         if set(response) != {'protocol', 'action', 'status', 'plan'}:
             raise CodePlanError('Agent response contains unsupported actions')
         plan = response['plan']
         files = self._files(plan, worktree.path)
+        if self.required_contract_paths is not None:
+            protected = {path.casefold() for path in self.required_contract_paths}
+            if any(path.casefold() in protected for path, _ in files):
+                raise CodePlanError('Agent cannot change required project contracts')
         # The operator may have pressed Pause/STOP while the local model
         # generated its plan. No writes, even temporary files, after that.
         if self.git.store.background_suspended():

@@ -22,6 +22,30 @@ class GitWorktreeTests(unittest.TestCase):
         git(self.root,'add','README.md');git(self.root,'commit','-m','init')
         git(self.root,'remote','add','origin','https://github.com/r9327/Dof-Atlas.git')
         self.manager=GitWorktrees(self.root,Path(self.tmp.name)/'trees',REPO)
+    def test_exact_contract_retrieval_preserves_blob_bytes(self):
+        import hashlib
+        raw = "règle\n\n".encode('utf-8')
+        (self.root / 'AGENTS.md').write_bytes(raw)
+        git(self.root, 'add', 'AGENTS.md')
+        git(self.root, 'commit', '-m', 'fixture contract')
+        work = self.manager.create('contract1')
+        context = self.manager.read_contract_context('contract1', work.base_sha,
+                                                     ('AGENTS.md',))
+        doc = context['documents'][0]
+        self.assertEqual(doc['content'].encode('utf-8'), raw)
+        self.assertEqual(doc['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(doc['git_blob_sha'],
+                         git(self.root, 'rev-parse', work.base_sha + ':AGENTS.md'))
+        self.assertEqual(context['coverage'], 'EXPLICIT_PATHS_ONLY')
+        self.assertFalse(context['mutation_authorized'])
+        for paths in (('MISSING.md',), ('../AGENTS.md',), ('AGENTS.md', 'agents.md'),
+                      ('api_token.json',), ('AGENTS.md', 'AGENTS.md')):
+            with self.subTest(paths=paths), self.assertRaises(GitSafetyError):
+                self.manager.read_contract_context('contract1', work.base_sha, paths)
+        (work.path / 'AGENTS.md').write_text('dirty', encoding='utf-8')
+        with self.assertRaises(GitSafetyError):
+            self.manager.read_contract_context('contract1', work.base_sha, ('AGENTS.md',))
+
     def test_create_commit_without_writing_main(self):
         original=git(self.root,'rev-parse','HEAD')
         work=self.manager.create('feat1')

@@ -61,6 +61,52 @@ else:
     def plan(self, path='src/feature.py'):
         return {'files':[{'path':path,'content':'answer=42\n'}], 'commit_message':'feat: add verified patch'}
 
+    def test_local_agent_cannot_edit_rule_files(self):
+        for path in ('AGENTS.md', 'app/agents.md', 'AI_ENTRYPOINT.md',
+                     'ZERO_TRUST_RULES.md', 'DEVELOPMENT_GUARDRAILS.md',
+                     'docs/AGENT_OPERATING_CONTRACT.md', 'CLAUDE.md'):
+            with self.subTest(path=path), self.assertRaisesRegex(CodePlanError, 'protected'):
+                LocalCodeWorker._files(self.plan(path), self.canonical)
+
+    def test_configured_contract_reaches_agent_and_cannot_be_modified(self):
+        raw = "Règle explicite\n\n".encode('utf-8')
+        (self.canonical / 'instructions.md').write_bytes(raw)
+        git(self.canonical, 'add', 'instructions.md')
+        git(self.canonical, 'commit', '-m', 'fixture contract')
+        worker = self.worker(self.plan('instructions.md'))
+        worker.required_contract_paths = ('instructions.md',)
+        original = worker.agent.request
+        calls = []
+        def capture(action, payload, *, cwd):
+            if action == 'plan_patch':
+                context = payload['project_contracts']
+                self.assertEqual(context['commit'], payload['base_sha'])
+                self.assertEqual(context['documents'][0]['content'].encode('utf-8'), raw)
+                self.assertFalse(context['mutation_authorized'])
+                calls.append(action)
+            return original(action, payload, cwd=cwd)
+        worker.agent.request = capture
+        with self.assertRaisesRegex(CodePlanError, 'required project contracts'):
+            worker(Mission('job', REPO))
+        self.assertEqual(calls, ['plan_patch'])
+        work = self.root / 'trees' / 'job'
+        self.assertEqual(git(work, 'rev-parse', 'HEAD'),
+                         git(self.canonical, 'rev-parse', 'HEAD'))
+
+    def test_missing_configured_contract_blocks_before_generation(self):
+        worker = self.worker(self.plan())
+        worker.required_contract_paths = ('missing.md',)
+        original = worker.agent.request
+        calls = []
+        def capture(action, payload, *, cwd):
+            calls.append(action)
+            return original(action, payload, cwd=cwd)
+        worker.agent.request = capture
+        with self.assertRaisesRegex(CodePlanError, 'Required project context unavailable'):
+            worker(Mission('job', REPO))
+        self.assertEqual(calls, ['health'])
+        self.assertFalse((self.root / 'trees' / 'job' / 'src' / 'feature.py').exists())
+
     def test_real_local_agent_creates_exact_git_commit_not_done(self):
         worker=self.worker(self.plan())
         self.assertTrue(worker.ready())
