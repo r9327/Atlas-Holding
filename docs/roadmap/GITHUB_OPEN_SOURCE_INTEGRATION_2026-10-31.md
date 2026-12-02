@@ -166,6 +166,19 @@ contrôle reparse point et métadonnées. Tests ciblés ajoutés ; aucune
 installation OSS, licence qualifiée, exécution de serveur tiers ou
 baseline native n'est revendiquée. OS-L01 reste PARTIAL.
 
+## Implémentation partielle OS-L02 — Semgrep natif
+
+Le format minimal historique est conservé pour les anciens consommateurs ;
+la projection native accepte les champs observés dans le schéma officiel
+`semgrep_output_v1.jsonschema` (blob `5a8b25eddff7cf7eb204be2426208a936c783334`).
+Positions, chemins et couverture déclarée sont vérifiés ; les extraits de
+source et champs libres ne sont pas propagés. Un scan vide ou incomplet
+n'est pas déclaré clair. `run_semgrep_scan` réutilise le superviseur borné
+et les pins de l'hôte, READ obligatoire, règles locales, scope du rapport
+contrôlé ; aucun lancement automatique, aucun verdict QA. Tests de
+fixtures et runner simulé seulement : isolation OS native et installation
+de la version/licence approuvée restent à prouver. OS-L02 PARTIAL.
+
 ## Critères d'acceptation transversaux (OS-AC01 à OS-AC14)
 
 - [ ] OS-AC01 : tous les **21 IDs OSS-01 à OSS-21** figurent une seule fois, avec URL officielle, owner canonique, priorité, stratégie et test.

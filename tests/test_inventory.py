@@ -164,6 +164,90 @@ class InventoryTests(unittest.TestCase):
             inv.scan(Path("relative/target"))
 
 
+class NativeSemgrepAdapterTests(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        from holding.mcp_local_inventory import PinnedLocalPlugin
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        (self.root / "src").mkdir()
+        (self.root / "src" / "example.py").write_text("print(1)", encoding="utf-8")
+        exe = self.root / "semgrep.exe"
+        rules = self.root / "rules.yml"
+        exe.write_bytes(b"fixture executable")
+        rules.write_bytes(b"rules: []")
+        self.exe = PinnedLocalPlugin("semgrep", "1.0", exe,
+                                     hashlib.sha256(exe.read_bytes()).hexdigest())
+        self.rules = PinnedLocalPlugin("semgrep-rules", "1.0", rules,
+                                       hashlib.sha256(rules.read_bytes()).hexdigest())
+        self.report = {"version":"1.0","results":[{"check_id":"rule","path":"src/example.py",
+                       "start":{"line":1,"col":1,"offset":0},"end":{"line":1,"col":9,"offset":8},
+                       "extra":{"message":"review","metadata":{},"severity":"WARNING",
+                                "fingerprint":"x","lines":"sensitive source"}}],
+                       "errors":[],"paths":{"scanned":["src/example.py"]},"engine_requested":"OSS"}
+
+    def parse(self):
+        import json
+        from holding.code_intelligence import consume_semgrep_report
+        return consume_semgrep_report(json.dumps(self.report).encode(), observed_exit_code=1,
+            expected_rules_sha256=self.rules.expected_sha256,
+            observed_rules_sha256=self.rules.expected_sha256)
+
+    def test_native_scan_is_advisory_and_tracks_coverage(self):
+        result = self.parse()
+        self.assertEqual(result.status, "ADVISORY_FINDINGS")
+        self.assertEqual(result.scanned_files, 1)
+        self.assertEqual(result.scan_coverage, "REPORTED_FILES_ONLY")
+        self.assertFalse(result.can_certify or result.can_promote_mission)
+        self.assertNotIn("sensitive source", repr(result))
+        self.report["paths"]["skipped"] = [{"path":"src/other.py","reason":"too_large"}]
+        self.assertEqual(self.parse().status, "ADVISORY_PARTIAL")
+
+    def test_native_scan_rejects_bad_scope_and_positions(self):
+        from holding.code_intelligence import CodeIntelligenceError
+        self.report["paths"]["scanned"] = ["../other.py"]
+        with self.assertRaises(CodeIntelligenceError):
+            self.parse()
+        self.report["paths"]["scanned"] = ["src/other.py"]
+        with self.assertRaises(CodeIntelligenceError):
+            self.parse()
+        self.report["paths"]["scanned"] = ["src/example.py"]
+        self.report["results"][0]["end"]["col"] = 0
+        with self.assertRaises(CodeIntelligenceError):
+            self.parse()
+
+    def test_host_scan_requires_grant_pin_and_isolation(self):
+        import json
+        from holding.bounded_process import ProcessResult
+        from holding.code_intelligence import run_semgrep_scan, CodeIntelligenceError
+        def scan(**changes):
+            kwargs = dict(executable_pin=self.exe,rules_pin=self.rules,root=self.root,
+                          target_path="src",timeout_seconds=10,read_permission=True,
+                          isolation_check=lambda:True)
+            return run_semgrep_scan(**{**kwargs,**changes})
+        with patch("holding.bounded_process.run_bounded") as runner:
+            for changes in ({"read_permission":False},{"isolation_check":lambda:False}):
+                with self.assertRaises(CodeIntelligenceError):
+                    scan(**changes)
+            runner.assert_not_called()
+            runner.return_value = ProcessResult(1,json.dumps(self.report).encode(),b"secret")
+            result = scan()
+            self.assertEqual(result.status,"ADVISORY_FINDINGS")
+            self.assertIn("--strict",runner.call_args.args[0])
+            self.assertNotIn("GITHUB_TOKEN",runner.call_args.kwargs["environment"])
+            self.report["results"] = []
+            self.report["paths"]["scanned"] = ["other/file.py"]
+            runner.return_value = ProcessResult(0,json.dumps(self.report).encode(),b"")
+            with self.assertRaisesRegex(CodeIntelligenceError,"escaped"):
+                scan()
+            runner.reset_mock()
+            self.rules.executable.write_bytes(b"modified")
+            with self.assertRaises(CodeIntelligenceError):
+                scan()
+            runner.assert_not_called()
+
+
 class WorkerToolPreflightTests(unittest.TestCase):
     def setUp(self):
         import hashlib
