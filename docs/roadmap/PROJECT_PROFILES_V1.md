@@ -24,8 +24,21 @@ identité explicite sans changer la sélection globale. Le registre refuse les
 cibles remplacées sous la même identité et les collisions de noms d'espace
 avec un checkout. Un changement de cible doit créer une nouvelle identité ;
 aucune migration ou suppression implicite n'est effectuée. Le binding Git
-refuse explicitement un projet local. Le catalogue ne constitue pas encore
-une isolation physique SQLite ni un service d'exécution hors Git.
+refuse explicitement un projet local.
+
+`ProjectRegistry.open_scope(name, expected_digest=...)` et la commande
+`python -m holding.project_registry_cli --root PATH scope NAME --expected-digest SHA256`
+réservent un espace local déterministe `project-data/p-NAME/` avec chemins
+distincts pour `state.sqlite`, `workspace/` et `artifacts/`. Le marqueur
+d'identité épingle le digest du profil et refuse toute adoption d'un dossier
+non vide non lié. Les liens symboliques, points de réanalyse Windows et
+liens durs sur les fichiers SQLite et de journalisation sont refusés à
+l'ouverture. Les profils déjà liés ne peuvent pas changer sans migration
+explicite. Ces protections de chemin supposent un opérateur local et des
+ACL adéquates ; elles ne sont pas un sandbox contre un processus du même
+compte. Aucun moteur ni SQLite n'est démarré par la commande scope. Le
+raccordement au stockage et la migration des anciennes missions restent à
+faire ; les installations existantes ne sont pas déplacées.
 
 ## Tests
 - Profil valide Atlas ; profil simple Python fictif indépendant avec tests/build ; profil malformé refusé.

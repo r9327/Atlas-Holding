@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 from functools import wraps
 
@@ -34,25 +35,83 @@ class ProfileEntry:
     selected: bool
 
 
+@dataclass(frozen=True, slots=True)
+class ProjectScope:
+    """Pinned local paths, not a grant or an executable mission."""
+    profile: ProjectProfile
+    digest: str
+    root: Path
+
+    @property
+    def database(self) -> Path:
+        return self.root / "state.sqlite"
+
+    @property
+    def artifacts(self) -> Path:
+        return self.root / "artifacts"
+
+    @property
+    def workspace(self) -> Path:
+        return self.root / "workspace"
+
+
+def _safe_existing(path: Path, *, directory: bool = False) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (stat.S_ISLNK(info.st_mode) or
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ProjectRegistryError("unsafe symlink or reparse point")
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise ProjectRegistryError("project path must be a directory")
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ProjectRegistryError("project state must be a single-link regular file")
+    return True
+
+
 def _root(folder: Path) -> Path:
-    if not isinstance(folder, Path) or folder.is_symlink():
+    if not isinstance(folder, Path):
         raise ProjectRegistryError("registry root is unsafe")
+    folder = folder.absolute()
+    if folder.resolve(strict=False) != folder:
+        raise ProjectRegistryError("registry root has a symlink or unsafe ancestor")
     folder.mkdir(parents=True, exist_ok=True)
-    if not folder.is_dir():
-        raise ProjectRegistryError("registry root must be a directory")
+    _safe_existing(folder, directory=True)
     return folder
+
+
+def _scope_directory(folder: Path) -> None:
+    if not _safe_existing(folder, directory=True):
+        folder.mkdir(exist_ok=True)
+    if not _safe_existing(folder, directory=True):
+        raise ProjectRegistryError("project directory disappeared")
+
+
+def _scope_root(folder: Path, name: str) -> Path:
+    # Names were validated by the registry. A prefix also avoids Windows
+    # device names even for historically valid v1 profile IDs.
+    return folder / "project-data" / ("p-" + name)
+
+
+def _check_scope_files(scope: ProjectScope) -> None:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        _safe_existing(scope.database.with_name(scope.database.name + suffix))
 
 
 def _read(folder: Path) -> dict:
     location = folder / "project-registry.json"
-    if location.is_symlink():
-        raise ProjectRegistryError("registry state is a symlink")
-    if not location.exists():
+    if not _safe_existing(location):
         return {"schema": _SCHEMA, "selected": None, "profiles": {}}
     if location.stat().st_size > _MAX_BYTES:
         raise ProjectRegistryError("registry exceeds size limit")
     try:
-        data = json.loads(location.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object)
+        with location.open("rb") as stream:
+            raw = stream.read(_MAX_BYTES + 1)
+        if len(raw) > _MAX_BYTES:
+            raise ProjectRegistryError("registry exceeds size limit")
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_object)
         if (not isinstance(data, dict) or set(data) != {"schema", "selected", "profiles"}
                 or data["schema"] != _SCHEMA or
                 not isinstance(data["profiles"], dict) or
@@ -83,12 +142,15 @@ def _read(folder: Path) -> dict:
 
 def _write(folder: Path, content: dict) -> None:
     location = folder / "project-registry.json"
-    if location.is_symlink():
-        raise ProjectRegistryError("registry state is a symlink")
+    _safe_existing(location)
     serialized = json.dumps(content, ensure_ascii=False, sort_keys=True,
                             separators=(",", ":")).encode("utf-8")
     if len(serialized) > _MAX_BYTES:
         raise ProjectRegistryError("registry exceeds size limit")
+    _atomic_write(folder, location, serialized)
+
+
+def _atomic_write(folder: Path, location: Path, serialized: bytes) -> None:
     fd, temporary = tempfile.mkstemp(prefix=".registry-", dir=folder)
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -109,8 +171,7 @@ def _registry_lock(folder: Path):
     lockfile is held only for short local config operations, never model work.
     """
     lockfile = folder / ".project-registry.lock"
-    if lockfile.is_symlink():
-        raise ProjectRegistryError("registry lock is a symlink")
+    _safe_existing(lockfile)
     with lockfile.open("a+b") as handle:
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
@@ -181,8 +242,39 @@ class ProjectRegistry:
                             data["selected"] == name)
 
     @_exclusive_registry_write
+    def open_scope(self, name: str, *, expected_digest: str) -> ProjectScope:
+        """Reserve/reopen one data space without changing the selected profile.
+
+        Only trusted local operators may use this API. Deployment still needs
+        OS access controls; pathname checks are not a sandbox against another
+        process with the same filesystem privileges.
+        """
+        entry = self.resolve(name, expected_digest=expected_digest)
+        if self.directory.resolve(strict=True) != self.directory:
+            raise ProjectRegistryError("registry root changed")
+        root = _scope_root(self.directory, entry.profile.name)
+        _scope_directory(root.parent)
+        _scope_directory(root)
+        scope = ProjectScope(entry.profile, entry.digest, root)
+        marker = root / "identity"
+        expected = f"project-scope/v1\n{entry.profile.name}\n{entry.digest}\n".encode("ascii")
+        if _safe_existing(marker):
+            with marker.open("rb") as stream:
+                if stream.read(len(expected) + 1) != expected:
+                    raise ProjectRegistryError("project scope identity mismatch")
+        else:
+            if any(root.iterdir()):
+                raise ProjectRegistryError("unbound project directory is not empty")
+            _atomic_write(root, marker, expected)
+        _check_scope_files(scope)
+        _scope_directory(scope.artifacts)
+        _scope_directory(scope.workspace)
+        return scope
+
+    @_exclusive_registry_write
     def register(self, raw_profile: str, *, expected_digest: str | None = None) -> ProfileEntry:
         profile = load_profile(raw_profile)
+        digest = profile.digest
         data = _read(self.directory)
         entries = data["profiles"]
         old = entries.get(profile.name)
@@ -194,17 +286,23 @@ class ProjectRegistry:
             previous = ProjectProfile.parse(old["data"])
             if previous.kind != profile.kind or previous.repository != profile.repository:
                 raise ProjectRegistryError("project target change requires a new identity")
+            if old["digest"] != digest:
+                root = _scope_root(self.directory, profile.name)
+                if _safe_existing(root.parent, directory=True) and _safe_existing(root, directory=True):
+                    raise ProjectRegistryError("scoped profile change requires explicit migration")
         for key, entry in entries.items():
             if key == profile.name:
                 continue
-            existing = ProjectProfile.parse(entry["data"])
-            if existing.checkout_dir.casefold() == profile.checkout_dir.casefold():
+            # _read already validated every entry and its canonical fields.
+            payload = entry["data"]
+            directory = payload.get("checkout_dir", payload.get("workspace_dir"))
+            if directory.casefold() == profile.checkout_dir.casefold():
                 raise ProjectRegistryError("checkout directory already assigned to another project")
         if old is None and len(entries) >= _MAX_PROFILES:
             raise ProjectRegistryError("maximum profile count reached")
-        entries[profile.name] = {"digest": profile.digest, "data": profile.canonical_dict()}
+        entries[profile.name] = {"digest": digest, "data": profile.canonical_dict()}
         _write(self.directory, data)
-        return ProfileEntry(profile, profile.digest, data["selected"] == profile.name)
+        return ProfileEntry(profile, digest, data["selected"] == profile.name)
 
     @_exclusive_registry_write
     def select(self, name: str, *, expected_digest: str) -> ProfileEntry:

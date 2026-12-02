@@ -28,6 +28,9 @@ def main(argv: list[str] | None = None) -> int:
     select.add_argument("name")
     select.add_argument("--expected-digest", required=True)
     actions.add_parser("clear")
+    scope = actions.add_parser("scope", help="reserve or reopen an isolated local data space")
+    scope.add_argument("name")
+    scope.add_argument("--expected-digest", required=True)
     check = actions.add_parser("verify-plan")
     check.add_argument("file", type=Path, help="planner-produced, exact-SHA roadmap")
     check.add_argument("--expected-profile-digest", required=True)
@@ -71,6 +74,12 @@ def main(argv: list[str] | None = None) -> int:
             result = registry.select(args.name, expected_digest=args.expected_digest)
             out = {"status": "SELECTED", "name": result.profile.name,
                    "repository": result.profile.repository, "digest": result.digest}
+        elif args.action == "scope":
+            result = registry.open_scope(args.name, expected_digest=args.expected_digest)
+            out = {"status": "SCOPE_READY", "name": result.profile.name,
+                   "kind": result.profile.kind, "digest": result.digest,
+                   "database": str(result.database), "workspace": str(result.workspace),
+                   "artifacts": str(result.artifacts), "execution_performed": False}
         elif args.action == "clear":
             registry.clear_selection()
             out = {"status": "SELECTION_CLEARED"}

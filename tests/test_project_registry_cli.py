@@ -60,6 +60,17 @@ class ProjectRegistryCliTests(unittest.TestCase):
         self.assertEqual(run.returncode, 2)
         self.assertFalse((self.root / "project-registry.json").exists())
 
+    def test_scope_is_explicit_and_does_not_execute(self):
+        entry = json.loads(self.cli("register", self.fixture).stdout)
+        result = self.cli("scope", entry["name"], "--expected-digest", entry["digest"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        scope = json.loads(result.stdout)
+        self.assertEqual(scope["status"], "SCOPE_READY")
+        self.assertFalse(scope["execution_performed"])
+        self.assertTrue(Path(scope["artifacts"]).is_dir())
+        self.assertFalse(Path(scope["database"]).exists())
+        self.assertFalse(any(x["selected"] for x in json.loads(self.cli("list").stdout)["profiles"]))
+
 
 if __name__ == "__main__":
     unittest.main()
