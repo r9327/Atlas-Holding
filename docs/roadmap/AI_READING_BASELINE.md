@@ -184,3 +184,7 @@ HEAD #65 inspecté : `97b7e67b47f911ef979dc281340117999b3ff20b`.
 
 Le bilan historique des preuves et le microbenchmark de la version
 précédente sont conservés dans le [plan au commit ef9844e](https://github.com/r9327/Atlas-Holding/blob/ef9844e12c53608df5983291ed989289a8fabf82/docs/roadmap/AI_READING_P0.md).
+
+## Migration Draft — preuve de conservation
+
+Le commit 58ff05bff1e9830aaf9b398539b9f1c713468f9f réalise le déplacement intégral vers docs/AGENT_OPERATING_CONTRACT.md (blob 9a18d8eae36189ee36007c1cc46f6d57ff6e6fdb, identique à l'ancien AGENTS). L'entrée courte contient 1743 caractères, contre 9753 initialement (−82,1 % du fichier). Avec CLAUDE : 1955; avec Copilot : 2003. Le texte de proposition ci-dessus reste historique. Les pointeurs et le catalogue CORE imposent le contrat déplacé; la qualification réelle des fournisseurs et du moteur reste requise. Aucune activation sur main ni mesure de gain du prompt total. État de réception : AI_READING_P0.md.

@@ -50,55 +50,68 @@ Volume indicatif : AGENTS.md 9 753, AI_ENTRYPOINT.md 3 320, ZERO_TRUST_RULES.md 
 
 ## Suivi actif — 02/12/2026
 
-Candidat code : `718edc0f61136c2a5833595b7a2c296a0e3d22fe`. Les journaux précédents sont conservés dans
-[Git au SHA ef9844e](https://github.com/r9327/Atlas-Holding/blob/ef9844e12c53608df5983291ed989289a8fabf82/docs/roadmap/AI_READING_P0.md);
-ne pas les réinjecter à chaque reprise. Cartographie et proposition de
-compaction non activée dans [AI_READING_BASELINE.md](AI_READING_BASELINE.md).
-Les critères ci-dessus demeurent inchangés.
+Candidat code : `58b39fe5fda0d3ece6f9e4116796482f60e440d3`. Historique des vérifications précédentes :
+[état au 7815122](https://github.com/r9327/Atlas-Holding/blob/781512218b4da8f18df3259a1eceecbe7665c4f7/docs/roadmap/AI_READING_P0.md).
+Cartographie : [AI_READING_BASELINE.md](AI_READING_BASELINE.md).
+Les critères de réception ci-dessus demeurent inchangés.
 
 | ID | État | Preuve / suite |
 |---|---|---|
-| AIR-001 | PARTIAL | Baseline statique et cartographie des plages des trois entrées actives; consommation transitive et télémétrie réelle non qualifiées. |
-| AIR-002 | PARTIAL | Candidat de point d'entrée de 1714 caractères, proposition de déplacement intégral du texte, aucune activation ni retrait des règles. Vérifier politique et consommateurs avant migration. |
-| AIR-003 | PARTIAL | Inventaire exact-SHA, lecture Git groupée, lots explicites, chemins bornés, contrôle racine/objets, repli conservateur. Couverture transitive et route projet cible ouvertes. |
-| AIR-004 | PARTIAL | Bootstrap, mesures Unicode/UTF-8 et seuils 3 000/5 000; distinguer candidat et scénario incluant AGENTS actif. Injection fournisseur, enveloppes, lot/critères et handoff réels NOT_OBSERVED. |
-| AIR-005 | PARTIAL | Reçu de récupération exact, section/plage/digest, vérification recalculée sur entrées épinglées; ni signature, ni grant, ni lecture prouvée. Préflight runtime NOT_RUN, raccord propriétaire obligatoire. |
-| AIR-006 | PARTIAL | Comparaison exact-SHA des blobs, pas de cache ni de transfert de preuve, ancien scope non vérifié. Handoff existant et invalidation projet/autorisation à raccorder. |
+| AIR-001 | PARTIAL | Baseline statique et cartographie; consommation transitive et télémétrie réelle non qualifiées. |
+| AIR-002 | CODE_DONE (Draft) | AGENTS 9753→1743 caractères; ancien blob intégral déplacé sans modification, pointeurs et CORE adaptés; qualification réelle avant main. |
+| AIR-003 | PARTIAL | Inventaire exact-SHA groupé; transport runtime des chemins explicites; couverture transitive et sélection par profil/Doctor ouvertes. |
+| AIR-004 | PARTIAL | Bootstrap et budget statique; AGENTS + entrée déclarée Claude 1955 / Copilot 2003 caractères; injection réelle et enveloppes NOT_OBSERVED. |
+| AIR-005 | PARTIAL | Reçu consultatif recalculé; transport Git exact, refus des contrats absents/altérés/hors budget et protection des chemins; préflight global et intégration propriétaire non qualifiés. |
+| AIR-006 | PARTIAL | Comparaison exact-SHA des blobs et garde HEAD avant écriture; handoff et invalidation projet/autorisation à raccorder. |
 | AIR-007 | PENDING | Recette A/B complète, GPT High/GitHub, local et Windows natif. |
-| AIR-008 | PENDING | Audit intégré et certification finale; réconciliation #65/#63/#69. |
+| AIR-008 | PENDING | Audit intégré et certification finale; réconciliation #65/#63/#69 et vérification distribution #9. |
 
 ### Vérifications réellement effectuées
 
-- 34 tests ciblés `python -B -m unittest discover -s tests -p test_ai_reading.py -v`
-  réussis sous Linux / Python 3.13.5 dans de vrais dépôts Git fixtures.
-  Objets testés et vérifiés au candidat code : outil
-  `68b64d16ea6cc9bae3778f4242b373d6bf384dbb`,
-  tests `1cd2c53eab219ea514f0a8a1487bc8dbef8bfd80`.
-- Cas nouveaux : lot absent/symlink/glob, provider explicitement ciblé,
-  périmètre groupé/borné, reconstruction exacte des sections, changement
-  de scope/état, reçus falsifiés même rehashés, JSON ambigu, budget réel
-  de l'entrée active, index de sections borné, environnement Git redirigé
-  et racine de worktree incorrecte.
-- Cinq commits de code sur la branche Draft depuis `ef9844e12c53608df5983291ed989289a8fabf82`.
-  Contrôle de diff limité aux deux fichiers Python transférés : aucune
-  erreur d'espaces signalée par git diff --no-index --check. Comparaison
-  des blobs des entrées, du check IA et du workflow : tous inchangés.
-  Revue ciblée du delta, pas de certification de PR.
-- Microbenchmark antérieur conservé au SHA historique : 17 contrats,
-  73→12 commandes Git, médiane 100,2→18,2 ms sur trois essais.
-  Le catalogue et les contrôles ont évolué; ne pas réutiliser ce chiffre
-  comme mesure du candidat actuel ou d'un prompt GPT.
-- Checkout intégral inaccessible (DNS GitHub), politique/architecture
-  globale, intégration moteur, Windows, fournisseurs réels et CI finale
-  NOT_RUN. Aucun gain GPT/tokens revendiqué. La configuration Git locale
-  doit rester contrôlée; cet outil n'est pas une sandbox.
+- Compaction : commit `58ff05bff1e9830aaf9b398539b9f1c713468f9f`.
+  AGENTS initial et contrat déplacé possèdent le même blob
+  `9a18d8eae36189ee36007c1cc46f6d57ff6e6fdb`; nouvelle entrée
+  `a9c9b2429f80d6a4225e4557c3e0cfa308f74530`.
+  Contrôle de 24 chemins réguliers non vides et des pointeurs dans l'arbre.
+- Linux : 36 tests ai_reading réussis sur dépôts fixtures, fichiers
+  exacts `b321900fb963cfd1f49cd1bc94ed41517fdd1e58` et
+  `7cb7d04103ce3aec5a2e60daf9c929a708b3c177`.
+  13 tests ai_policy_check réussis avec entrées synthétiques, code/tests
+  exacts `0d3725b24e434d0475f90ba059570323a22fe1b5` et
+  `849fa7764be0f06f84a35e110feec3b44143a91d`; ce n'est pas le
+  contrôle du checkout réel.
+- Runtime : 11 essais supplémentaires réussis sous Linux sur dépôts Git
+  fixtures avec extraits source vérifiés (longueurs et FNV64 identiques
+  au candidat) : lecture exacte UTF-8, liens, chemins, doublons, absence,
+  état sale/HEAD obsolète, limite, contrôle de transport et chemins protégés.
+  Harnais isolé, inspect et constantes de fixture : ni suite intégrale,
+  ni service de production, ni inférence réelle. Les tests ajoutés au
+  dépôt couvrent git_worktree, code_worker et ollama_protocol; leur
+  exécution dans le checkout complet reste NOT_RUN.
+- Checkout intégral inaccessible (DNS GitHub) ; politique/architecture
+  globale, suites intégrées, Windows, modèle réel, A/B et CI finale NOT_RUN.
+  Aucun résultat de certification, aucun gain tokens/latence GPT revendiqué.
 
-### Reprise prioritaire
+### Raccord runtime et reprise
 
-Raccorder la couverture de lecture aux propriétaires de #65 inspectés
-au SHA `97b7e67b47f911ef979dc281340117999b3ff20b` sans modifier
-concurremment leur snapshot/worker; réconcilier les branches avant
-activation du point d'entrée compact. Adapter et vérifier le check IA
-existant, puis réception sur les scénarios réels et intégration des
-reçus au circuit existant. Pas de nouveau moteur, permission, cache ou
-workflow. Garder Draft jusqu'au candidat complet.
+`GitWorktrees.read_contract_context` lit les chemins obligatoires explicitement
+fournis par le propriétaire, au SHA de la mission et dans le worktree propre.
+Le service et le code worker acceptent `required_contract_paths` depuis leur
+appelant de confiance; Ollama valide le transport, réserve les octets et
+n'échantillonne pas deux fois les mêmes chemins. Couverture EXPLICIT_PATHS_ONLY;
+le mode historique sans configuration n'est pas qualifié. Aucun grant
+supplémentaire, aucun cache ou registre nouveau. Dépassement de 64 KiB ou
+de la limite de requête existante : blocage, sans troncature des règles.
+La limite du contexte effectif du modèle doit encore être qualifiée.
+
+#65 inspectée au SHA `97b7e67b47f911ef979dc281340117999b3ff20b` :
+réconcilier les changements de git_worktree, code_worker, service,
+ollama_protocol et leurs tests, conserver les signatures et protections
+spécifiques au moteur universel. Le profil de projet et Doctor restent
+responsables du choix exhaustif des chemins, de leur preuve et des
+autorités. Ne pas faire déterminer ces chemins par le LLM ou le seul
+inventaire Holding. Raccorder préflight et handoff existants, traiter
+l'identité/digest hors Git et qualifier le parcours réel. Vérifier les
+pins d'installation du script Ollama (#9). Ensuite effectuer la recette
+A/B et la certification exacte-SHA unique du candidat complet.
+Garder Draft : pas de fusion ni de PASS implicite.

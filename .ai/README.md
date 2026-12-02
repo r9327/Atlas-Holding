@@ -111,3 +111,18 @@ l'atomicité du préflight runtime ne sont pas attestées par cet outil.
 ### Point d'entrée compact — candidat Draft
 
 `AGENTS.md` porte l'entrée courte ; `docs/AGENT_OPERATING_CONTRACT.md` contient le texte intégral de l'ancien AGENTS.md sans modification. Lire les deux et les autres contrats obligatoires avant mutation. Le catalogue CORE inclut systématiquement le contrat déplacé, et le contrôle IA existant vérifie les chemins du catalogue et les pointeurs des entrées. Le bootstrap ne répète plus les rappels présents dans AGENTS.md ; il reste consultatif. Aucune activation sur main ni preuve d'injection fournisseur.
+
+### Transport de contrats projet — raccord Draft
+
+L'appelant de confiance de `HoldingService.from_local_agent` peut fournir
+`required_contract_paths` (tuple de chemins relatifs explicites). Le
+superviseur sélectionne le worktree de mission, contrôle le SHA et récupère
+les blobs Git complets; le script Ollama valide les digests et réserve leur
+volume avant la sélection heuristique de sources. Les chemins transmis
+et les fichiers de règles connus sont protégés contre l'édition par le
+codeur. La couverture reste EXPLICIT_PATHS_ONLY. Le choix exhaustif du
+scope appartient au profil/Doctor; le mode historique non configuré reste
+non qualifié. Ni ce transport ni le reçu CLI ne constituent un grant ou
+une preuve que le modèle a lu les documents. Au-delà des limites actuelles
+de contexte ou de requête, l'opération est refusée sans tronquer les
+contrats. Raccord #65, handoff, hors Git et recette native à terminer.
