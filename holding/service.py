@@ -132,7 +132,8 @@ class HoldingService:
     @classmethod
     def from_local_agent(cls, settings: ServiceSettings, *, program,
                          git: GitWorktrees, health_directory: Path,
-                         online: Callable[[], bool], github_pr_observer=None) -> "HoldingService":
+                         online: Callable[[], bool], github_pr_observer=None,
+                         model_routing=None, observe_model=None) -> "HoldingService":
         """Trusted setup only: bind the fixed local binary to leased Git writes.
 
         The user-onboarded config must choose the binary and repository. A
@@ -176,7 +177,12 @@ class HoldingService:
                     return True
             return False
 
-        adapter = LocalProcessAgent(program, should_stop=should_stop_agent)
+        try:
+            adapter = LocalProcessAgent(program, should_stop=should_stop_agent,
+                                        model_routing=model_routing, observe_model=observe_model)
+        except BaseException:
+            service.close()
+            raise
         worker = LocalCodeWorker(authenticated_git, adapter,
                                  health_directory=health_directory,
                                  github_pr_observer=github_pr_observer)

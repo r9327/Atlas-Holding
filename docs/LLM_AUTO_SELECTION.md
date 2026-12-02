@@ -69,6 +69,15 @@ suite/dépôt/environnement fourni par un superviseur indépendant. Le choix
 installés, les mesures comparables et un budget matériel ; le défaut est
 QUALITY_FIRST. L'enrôlement automatique facultatif réutilise le propriétaire
 `enroll_local_model`, vérifie à nouveau le digest avant de publier le pin,
-et ne modifie aucun pin existant. Tests de fixtures seulement ; ni runner de
-benchmark indépendant réel, ni bascule à chaud, ni raccordement setup #9,
+et ne modifie aucun pin existant. Le moteur peut recevoir le contexte
+et une observation fraîche du superviseur via `HoldingService.from_local_agent`.
+L'adaptateur vérifie le pin exact de configuration, le contexte réellement
+configuré, l'environnement et l'identité installée avant la création du
+worktree et avant chaque processus IA ; une perte de qualification reporte
+la mission sans consommer son budget de retries. Les routes effectivement
+utilisées sont journalisées (digest, pas de prompt). Un pin sain reste
+qualifié même si un autre modèle obtient un meilleur score ; aucune bascule
+à chaud ni nouveau téléchargement. Le SHA de benchmark désigne la fixture
+indépendante, pas chaque commit candidat. Tests de fixtures seulement ;
+ni runner de benchmark indépendant réel, ni raccordement setup #9,
 ni requalification native Ollama/GPU ne sont revendiqués. #61 reste advisor.

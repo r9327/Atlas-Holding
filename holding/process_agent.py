@@ -18,6 +18,7 @@ import tempfile
 import time
 from typing import Callable
 
+from .model_selection import ModelRoutingContext, ModelRuntimeObservation
 from .windows_job import CREATE_SUSPENDED
 
 
@@ -33,6 +34,10 @@ class AgentProcessError(RuntimeError):
 
 class AgentInterrupted(AgentProcessError):
     """Stop or resource preemption, not a coding failure."""
+
+
+class AgentModelUnavailable(AgentProcessError):
+    """A pinned model is no longer qualified; do not burn coding retries."""
     pass
 
 
@@ -69,9 +74,20 @@ class AgentProgram:
 class LocalProcessAgent:
     """Run the configured executable; reject command parameters from mission data."""
 
-    def __init__(self, config: AgentProgram, *, should_stop: Callable[[], bool] = lambda: False):
+    def __init__(self, config: AgentProgram, *, should_stop: Callable[[], bool] = lambda: False,
+                 model_routing: ModelRoutingContext | None = None,
+                 observe_model: Callable[[], ModelRuntimeObservation] | None = None):
+        if (model_routing is None) != (observe_model is None):
+            raise ValueError("Both trusted model evidence and runtime observation are required")
+        if model_routing is not None and (
+                type(model_routing) is not ModelRoutingContext or not callable(observe_model)
+                or config.pinned_executable_sha256 is None or not config.pinned_arguments):
+            raise ValueError("Verified model routing requires a pinned local agent and model config")
         self.config = config
         self.should_stop = should_stop
+        self.model_routing = model_routing
+        self.observe_model = observe_model
+        self.last_model_identity: tuple[str, str] | None = None
         # None = not measured (e.g. non-Windows). Never report it as zero.
         self.last_job_peak_bytes: int | None = None
 
@@ -94,6 +110,33 @@ class LocalProcessAgent:
                 raise AgentProcessError('Trusted agent file could not be read') from exc
             if not hmac.compare_digest(digest.hexdigest(), expected):
                 raise AgentProcessError('Trusted agent file changed after installation')
+
+    def require_qualified_model(self) -> None:
+        """Fresh qualification before inference; no model-supplied path or budget."""
+        if self.model_routing is None:
+            return
+        from .ollama_protocol import decode_model_config, AdapterError
+        self.last_model_identity = None
+        try:
+            path, expected = self.config.pinned_arguments[-1]
+            model_path = Path(path)
+            if not model_path.is_absolute() or model_path.is_symlink() or not model_path.is_file():
+                raise AgentModelUnavailable("Pinned model configuration unavailable")
+            with model_path.open("rb") as stream:
+                raw = stream.read(8193)
+            if len(raw) > 8192 or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), expected):
+                raise AgentModelUnavailable("Pinned model configuration changed")
+            config = decode_model_config(raw)
+            selection = self.model_routing.qualify_pinned(
+                role="CODER", model_id=config["model"], model_digest=config["digest"],
+                context_tokens=config["num_ctx"], observation=self.observe_model())
+            if selection.status != "SELECTED":
+                raise AgentModelUnavailable(selection.reason)
+            self.last_model_identity = (selection.model_id, selection.model_digest)
+        except AgentModelUnavailable:
+            raise
+        except (OSError, ValueError, TypeError, AdapterError) as exc:
+            raise AgentModelUnavailable("Verified model observation unavailable") from exc
 
     @staticmethod
     def _stop_tree(proc: subprocess.Popen) -> None:
@@ -139,6 +182,9 @@ class LocalProcessAgent:
             raise AgentInterrupted('Agent interrupted before adapter dispatch')
         if not cwd.is_absolute() or not cwd.is_dir():
             raise AgentProcessError('Agent worktree must be an existing absolute directory')
+        # Revalidate the exact benchmark context and actual installed digest at
+        # the dispatch boundary, even when the previous health probe is cached.
+        self.require_qualified_model()
         # Verify immediately before each process launch, not just at onboarding.
         self._verify_installed_files()
         request = json.dumps({'protocol': 1, 'action': action, 'payload': payload},

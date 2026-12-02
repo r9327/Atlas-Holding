@@ -12,7 +12,7 @@ from typing import Callable, Protocol, TYPE_CHECKING
 
 from .autonomy import Mission
 from .daemon_lease import DaemonLease, LeaseError
-from .process_agent import AgentInterrupted
+from .process_agent import AgentInterrupted, AgentModelUnavailable
 from .state_store import StateStore, StoreError
 from .local_service import LocalServiceResult, LocalServiceError, LocalServiceInterrupted, LocalServiceUnavailable
 
@@ -174,7 +174,7 @@ class HoldingEngine:
                 raise TypeError('Trusted worker returned an unsupported outcome')
             self.store.checkpoint(
                 mission.id, outcome, lease_owner=self.lease.owner)
-        except LocalServiceUnavailable as deferred:
+        except (LocalServiceUnavailable, AgentModelUnavailable) as deferred:
             self.store.defer_running(mission.id, type(deferred).__name__, lease_owner=self.lease.owner)
             return Tick("WAIT_FOR_WORKER", mission.id, str(deferred))
         except WorkerDeferred as deferred:

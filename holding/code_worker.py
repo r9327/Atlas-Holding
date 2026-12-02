@@ -155,6 +155,10 @@ class LocalCodeWorker:
         # Verify BOTH standing grants before spending CPU/VRAM on generation or
         # creating a worktree. A 'code'-only grant is never commit permission.
         self.git._require(mission.id, 'code', 'commit')
+        # A stale model should defer without creating a worktree or burning
+        # the coding retry budget. The process adapter repeats qualification
+        # immediately before inference, after collecting exact-SHA context.
+        self.agent.require_qualified_model()
         if not self.ready():
             raise AgentProcessError('Agent health check failed')
         # Supervisor, not the model, chooses/reuses the exact worktree.
@@ -238,6 +242,11 @@ class LocalCodeWorker:
                     'cause and deliver a new tested correction SHA')
         response = self.agent.request('plan_patch', request, cwd=worktree.path)
         peak_bytes = self.agent.last_job_peak_bytes
+        identity = self.agent.last_model_identity
+        if identity is not None:
+            with self.git.store._transaction():
+                self.git.store._assert_daemon_fence(self.git.lease.owner)
+                self.git.store._event(mission.id, 'CODER_MODEL_ROUTE', identity[0] + ":" + identity[1])
         if type(peak_bytes) is int and peak_bytes >= 0:
             # Advisory metrics only. The Ollama inference server, supervisor
             # and GUI are separate processes and are not included here.

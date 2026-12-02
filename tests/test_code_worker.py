@@ -75,6 +75,45 @@ else:
         self.assertEqual((self.root/'trees'/'job'/'src'/'feature.py').read_text(),'answer=42\n')
         self.assertIn('Holding-Operation:',git(self.root/'trees'/'job','log','-1','--format=%B'))
 
+    def test_verified_model_runtime_defers_on_digest_or_environment_change(self):
+        import hashlib
+        from holding.model_selection import (
+            HardwareBudget, ModelBenchmark, ModelRoutingContext, ModelRuntimeObservation)
+        from holding.process_agent import AgentModelUnavailable
+        from unittest.mock import patch
+        name, digest = "fixture:q4", "d" * 64
+        context = ModelRoutingContext("suite-v1", "a" * 64, "b" * 40, "c" * 64, (
+            ModelBenchmark(name, digest, "CODER", "suite-v1", "a" * 64, "b" * 40,
+                "c" * 64, "e" * 64, 20, 20, 95, 100, 10, 10, 0, 0, 0,
+                1000, 10, 10, 32768, False, True, "trusted_test_runner"),
+        ))
+        config = self.root / "model.json"
+        config.write_text(json.dumps({"schema":1,"model":name,"digest":digest,
+                                      "num_ctx":16384,"timeout":5}), encoding="utf-8")
+        existing = self.worker(self.plan())
+        executable = Path(sys.executable).resolve()
+        program = AgentProgram(executable, (str(self.agent_path), str(config)), timeout_seconds=5,
+            pinned_executable_sha256=hashlib.sha256(executable.read_bytes()).hexdigest(),
+            pinned_arguments=tuple((str(path), hashlib.sha256(path.read_bytes()).hexdigest())
+                                   for path in (self.agent_path, config)))
+        budget = HardwareBudget(100, 100, 8192)
+        observation = ModelRuntimeObservation("b"*40, "c"*64, budget, ((name,"f"*64),))
+        adapter = LocalProcessAgent(program, model_routing=context, observe_model=lambda: observation)
+        worker = LocalCodeWorker(self.actor, adapter, health_directory=self.root)
+        with patch.object(adapter, "_verify_installed_files", side_effect=AssertionError("Must not launch")):
+            with self.assertRaises(AgentModelUnavailable):
+                worker(Mission("job",REPO))
+        self.assertFalse((self.root/"trees"/"job").exists())
+        observation = ModelRuntimeObservation("b"*40, "0"*64, budget, ((name,digest),))
+        with self.assertRaisesRegex(AgentModelUnavailable, "Stale"):
+            worker(Mission("job",REPO))
+        observation = ModelRuntimeObservation("b"*40, "c"*64, budget, ((name,digest),))
+        result = worker(Mission("job",REPO))
+        self.assertEqual(len(result), 40)
+        self.assertEqual(adapter.last_model_identity, (name,digest))
+        self.assertTrue(any(event["event"] == "CODER_MODEL_ROUTE"
+                            for event in self.store.events()))
+
     def test_existing_code_hints_reach_agent_before_patch(self):
         (self.canonical / "feature.py").write_text(
             "class ExistingFeature:\n    pass\n", encoding="utf-8")

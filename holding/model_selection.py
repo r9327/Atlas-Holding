@@ -1,7 +1,7 @@
 """Deterministic local-model routing from independent benchmark evidence."""
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 import hashlib
 import hmac
 import json
@@ -89,7 +89,7 @@ def _valid(result: ModelBenchmark) -> bool:
     return bool(
         _valid_model_id(result.model_id)
         and type(result.model_digest) is str and _DIGEST.fullmatch(result.model_digest)
-        and result.role in _ROLES
+        and type(result.role) is str and result.role in _ROLES
         and type(result.suite_id) is str and _ID.fullmatch(result.suite_id)
         and type(result.suite_sha256) is str and _DIGEST.fullmatch(result.suite_sha256)
         and type(result.repository_sha) is str and _SHA.fullmatch(result.repository_sha)
@@ -118,10 +118,12 @@ def select_model(
     expected_suite_id: str, expected_suite_sha256: str,
     expected_repository_sha: str, expected_environment_sha256: str,
     installed_models: tuple[tuple[str, str], ...] | None = None,
+    required_identity: tuple[str, str] | None = None,
 ) -> ModelSelection:
     """Select one already-installed model; never download or start a model."""
     if (type(results) is not tuple or not results or len(results) > 200
-            or role not in _ROLES or profile not in _PROFILES
+            or type(role) is not str or role not in _ROLES
+            or type(profile) is not str or profile not in _PROFILES
             or type(budget) is not HardwareBudget
             or not _positive_integer(budget.ram_bytes)
             or type(budget.vram_bytes) is not int or budget.vram_bytes < 0
@@ -135,6 +137,11 @@ def select_model(
             or type(expected_environment_sha256) is not str
             or not _DIGEST.fullmatch(expected_environment_sha256)):
         return ModelSelection("BLOCKED", reason="Invalid trusted selection context")
+    if required_identity is not None and (
+            type(required_identity) is not tuple or len(required_identity) != 2
+            or not _valid_model_id(required_identity[0])
+            or type(required_identity[1]) is not str or not _DIGEST.fullmatch(required_identity[1])):
+        return ModelSelection("BLOCKED", reason="Invalid pinned model identity")
     live = None
     if installed_models is not None:
         if (type(installed_models) is not tuple or len(installed_models) > 1024
@@ -175,6 +182,7 @@ def select_model(
         gates = (
             item.installed
             and (live is None or (item.model_id, item.model_digest) in live)
+            and (required_identity is None or (item.model_id, item.model_digest) == required_identity)
             and item.required_passed == item.required_total
             and item.tool_passed == item.tool_total
             and item.critical_failures == 0
@@ -230,6 +238,20 @@ def _unique_pairs(pairs):
 
 
 @dataclass(frozen=True)
+class ModelRuntimeObservation:
+    """Fresh observation from the trusted worker host, not a model response.
+
+    The repository SHA identifies the benchmark fixture snapshot, not each
+    candidate worktree commit. Host/runtime changes invalidate comparability.
+    """
+
+    benchmark_repository_sha: str
+    environment_sha256: str
+    budget: HardwareBudget
+    installed_models: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
 class ModelRoutingContext:
     """Trusted supervisor-provisioned benchmark context, not a model report."""
 
@@ -241,7 +263,8 @@ class ModelRoutingContext:
 
     def select(self, *, role: str, budget: HardwareBudget,
                installed_models: tuple[tuple[str, str], ...],
-               profile: str = "QUALITY_FIRST") -> ModelSelection:
+               profile: str = "QUALITY_FIRST",
+               required_identity: tuple[str, str] | None = None) -> ModelSelection:
         if installed_models is None:
             return ModelSelection("BLOCKED", reason="Fresh local inventory required")
         return select_model(
@@ -249,7 +272,23 @@ class ModelRoutingContext:
             expected_suite_id=self.suite_id, expected_suite_sha256=self.suite_sha256,
             expected_repository_sha=self.repository_sha,
             expected_environment_sha256=self.environment_sha256,
-            installed_models=installed_models)
+            installed_models=installed_models, required_identity=required_identity)
+
+    def qualify_pinned(self, *, role: str, model_id: str, model_digest: str,
+                       context_tokens: int, observation: ModelRuntimeObservation) -> ModelSelection:
+        """Keep a healthy existing pin; never switch or download during work."""
+        if (type(observation) is not ModelRuntimeObservation
+                or observation.benchmark_repository_sha != self.repository_sha
+                or observation.environment_sha256 != self.environment_sha256
+                or type(observation.budget) is not HardwareBudget
+                or not _positive_integer(observation.budget.minimum_context_tokens)
+                or type(context_tokens) is not int
+                or not observation.budget.minimum_context_tokens <= context_tokens <= 131072):
+            return ModelSelection("BLOCKED", reason="Stale benchmark context or insufficient configured context")
+        return self.select(role=role, budget=replace(observation.budget,
+                           minimum_context_tokens=context_tokens),
+                           installed_models=observation.installed_models,
+                           required_identity=(model_id, model_digest))
 
 
 def load_benchmark_context(path: Path, *, expected_sha256: str,
