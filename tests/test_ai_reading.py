@@ -7,7 +7,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from tools import ai_reading
 from tools.ai_reading import (
     CORE, PROFILE, PROVIDERS, SPECIALIZED, TOOLS, MAX_DOCUMENT,
     ReadingError, inventory,
@@ -248,6 +250,45 @@ class ReadingInventoryTests(unittest.TestCase):
                             for item in comparison["contracts"]))
         self.assertFalse(comparison["reading_reuse_authorized"])
         self.assertFalse(comparison["proof_reuse_authorized"])
+
+    def test_batch_reads_unique_blobs_and_bounds_git_calls(self):
+        with patch.object(ai_reading, "_git", wraps=ai_reading._git) as calls:
+            result = inventory(self.root, self.sha, "localized_fix",
+                               ("holding/engine.py",), previous_sha=self.sha,
+                               include_contracts=True)
+        self.assertEqual(len(result["documents"]), len(set((*CORE, *SPECIALIZED))))
+        batches = [call for call in calls.call_args_list
+                   if call.args[1:] == ("cat-file", "--batch")]
+        # Profile and all remaining identical fixture blobs require two reads.
+        self.assertEqual(len(batches), 2)
+        self.assertTrue(all(len(call.kwargs["stdin"].splitlines()) == 1
+                            for call in batches))
+        self.assertLessEqual(calls.call_count, 12)
+
+    def test_batch_corruption_fails_closed(self):
+        original = ai_reading._git
+
+        def corrupted(root, *args, **kwargs):
+            result = original(root, *args, **kwargs)
+            if args == ("cat-file", "--batch"):
+                index = result.index(b"\n") + 1
+                return result[:index] + bytes([result[index] ^ 1]) + result[index + 1:]
+            return result
+
+        with patch.object(ai_reading, "_git", side_effect=corrupted):
+            with self.assertRaisesRegex(ReadingError, "Contract object mismatch"):
+                inventory(self.root, self.sha, "read_only", ("AGENTS.md",))
+
+    def test_batch_preserves_distinct_contents_and_order(self):
+        self.write("AGENTS.md", "first\nsecond\n")
+        self.write("AI_ENTRYPOINT.md", "different é")
+        sha = self.commit()
+        report = inventory(self.root, sha, "localized_fix", ("holding/engine.py",),
+                           include_contracts=True)
+        self.assertEqual(report["contract_texts"]["AGENTS.md"], "first\nsecond\n")
+        self.assertEqual(report["contract_texts"]["AI_ENTRYPOINT.md"], "different é")
+        self.assertEqual(list(report["contract_texts"]),
+                         [doc["path"] for doc in report["documents"]])
 
     def test_unknown_task_and_noncommit_rejected(self):
         for sha, task in ((self.sha, "unknown"), ("HEAD", "localized_fix")):

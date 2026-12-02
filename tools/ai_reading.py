@@ -45,45 +45,99 @@ class Document:
     git_blob_sha: str
 
 
-def _git(root: Path, *args: str) -> bytes:
+def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
     try:
         return subprocess.run(
             ["git", "--no-replace-objects", "--literal-pathspecs",
              "--no-optional-locks", "-C", str(root), *args],
             check=True, capture_output=True,
-            timeout=15,
+            timeout=15, input=stdin,
         ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReadingError("Git snapshot unavailable") from exc
 
 
+def _tree_blobs(root: Path, sha: str, paths: tuple[str, ...]) -> dict[str, str]:
+    if not paths:
+        return {}
+    entry = _git(root, "ls-tree", "--full-tree", "-z", sha, "--", *paths)
+    requested = {path.encode("utf-8"): path for path in paths}
+    result = {}
+    for record in entry.split(b"\x00"):
+        match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40})\t([^\x00]+)", record)
+        if match and match[2] in requested:
+            path = requested[match[2]]
+            if path in result:
+                raise ReadingError(f"Duplicate contract entry: {path}")
+            result[path] = match[1].decode("ascii")
+    return result
+
+
 def _tree_blob(root: Path, sha: str, path: str) -> str | None:
-    entry = _git(root, "ls-tree", "--full-tree", "-z", sha, "--", path)
-    match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40})\t([^\x00]+)\x00", entry)
-    if not match or match[2] != path.encode("utf-8"):
-        return None
-    return match[1].decode("ascii")
+    return _tree_blobs(root, sha, (path,)).get(path)
+
+
+def _documents(root: Path, sha: str,
+               paths: tuple[str, ...]) -> list[tuple[Document, str]]:
+    """Read fixed contract paths in bounded batches, once per unique blob."""
+    if not paths:
+        return []
+    tree = _tree_blobs(root, sha, paths)
+    by_blob = {}
+    for path in paths:
+        blob = tree.get(path)
+        if blob is None:
+            raise ReadingError(f"Missing regular contract: {path}")
+        by_blob.setdefault(blob, path)
+    query = "".join(blob + "\n" for blob in by_blob).encode("ascii")
+    metadata = _git(root, "cat-file", "--batch-check", stdin=query).splitlines()
+    if len(metadata) != len(by_blob):
+        raise ReadingError("Incomplete contract metadata")
+    sizes = {}
+    for (blob, path), line in zip(by_blob.items(), metadata):
+        match = re.fullmatch(rb"([0-9a-f]{40}) blob ([0-9]+)", line)
+        if not match or match[1] != blob.encode("ascii"):
+            raise ReadingError(f"Invalid contract metadata: {path}")
+        size = int(match[2])
+        if not 0 < size <= MAX_DOCUMENT:
+            raise ReadingError(f"Invalid contract size: {path}")
+        sizes[blob] = size
+    batch = _git(root, "cat-file", "--batch", stdin=query)
+    offset = 0
+    contents = {}
+    for blob, path in by_blob.items():
+        size = sizes[blob]
+        header = f"{blob} blob {size}\n".encode("ascii")
+        if not batch.startswith(header, offset):
+            raise ReadingError(f"Invalid contract batch header: {path}")
+        start = offset + len(header)
+        end = start + size
+        raw = batch[start:end]
+        if len(raw) != size or batch[end:end + 1] != b"\n":
+            raise ReadingError(f"Contract size changed: {path}")
+        if hashlib.sha1(f"blob {size}\0".encode("ascii") + raw,
+                        usedforsecurity=False).hexdigest() != blob:
+            raise ReadingError(f"Contract object mismatch: {path}")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeError as exc:
+            raise ReadingError(f"Invalid UTF-8 contract: {path}") from exc
+        if not text.strip():
+            raise ReadingError(f"Empty contract: {path}")
+        contents[blob] = (hashlib.sha256(raw).hexdigest(), text, size)
+        offset = end + 1
+    if offset != len(batch):
+        raise ReadingError("Unexpected trailing contract batch data")
+    result = []
+    for path in paths:
+        blob = tree[path]
+        digest, text, size = contents[blob]
+        result.append((Document(path, digest, len(text), size, blob), text))
+    return result
 
 
 def _document(root: Path, sha: str, path: str) -> tuple[Document, str]:
-    # Only paths from the fixed contract catalogue are read as content.
-    # A committed symlink is not a regular contract.
-    blob = _tree_blob(root, sha, path)
-    if blob is None:
-        raise ReadingError(f"Missing regular contract: {path}")
-    size = int(_git(root, "cat-file", "-s", blob))
-    if not 0 < size <= MAX_DOCUMENT:
-        raise ReadingError(f"Invalid contract size: {path}")
-    raw = _git(root, "cat-file", "blob", blob)
-    if len(raw) != size:
-        raise ReadingError(f"Contract size changed: {path}")
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeError as exc:
-        raise ReadingError(f"Invalid UTF-8 contract: {path}") from exc
-    if not text.strip():
-        raise ReadingError(f"Empty contract: {path}")
-    return Document(path, hashlib.sha256(raw).hexdigest(), len(text), len(raw), blob), text
+    return _documents(root, sha, (path,))[0]
 
 
 def _path_scope(root: Path, sha: str, path: str,
@@ -183,9 +237,10 @@ def _compare_contracts(root: Path, previous_sha: str,
                        documents: list[Document]) -> dict:
     """Compare Git object identities, not readings, permissions or proofs."""
     _verify_commit(root, previous_sha)
+    previous = _tree_blobs(root, previous_sha, tuple(doc.path for doc in documents))
     changes = []
     for doc in documents:
-        previous_blob = _tree_blob(root, previous_sha, doc.path)
+        previous_blob = previous.get(doc.path)
         if previous_blob is None:
             status = "MISSING_OR_NONREGULAR_BEFORE"
         elif previous_blob == doc.git_blob_sha:
@@ -244,10 +299,14 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     unresolved = not paths or bool(unresolved_paths)
     if unresolved or risk in {"HIGH", "CRITICAL"}:
         selected.extend(SPECIALIZED)
-    retrieved = [
-        (profile_doc, profile_text) if path == PROFILE else _document(root, sha, path)
-        for path in dict.fromkeys(selected)
-    ]
+    selected = tuple(dict.fromkeys(selected))
+    retrieved_by_path = {
+        doc.path: (doc, text) for doc, text in _documents(
+            root, sha, tuple(path for path in selected if path != PROFILE),
+        )
+    }
+    retrieved_by_path[PROFILE] = (profile_doc, profile_text)
+    retrieved = [retrieved_by_path[path] for path in selected]
     documents = [doc for doc, _ in retrieved]
     total = sum(doc.characters for doc in documents)
     comparison = (_compare_contracts(root, previous_sha, documents)

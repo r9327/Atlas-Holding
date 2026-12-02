@@ -49,3 +49,10 @@ ne prouve pas le scope, la lecture ou les permissions antérieures ; elle ne
 réutilise aucune preuve et ne permet pas de sauter une lecture obligatoire.
 Le raccord au handoff existant, aux décisions projet et à l'invalidation du
 contexte d'autorisation reste à réaliser. Aucun état de reprise n'est écrit.
+
+Les lectures Git des contrats sont groupées (`ls-tree`, `cat-file --batch-check`,
+`cat-file --batch`) par ensemble connu, avec taille maximale par document,
+contrôle des en-têtes et de la taille, empreinte Git et SHA-256 du texte.
+Les blobs identiques sont lus une seule fois par lot; les chemins restent
+distincts dans le rapport. La comparaison précédente groupe aussi ses
+lectures de métadonnées. Aucune mise en cache persistante ni permission.
