@@ -280,3 +280,20 @@ correction sur dépôts Git fixtures Linux, avec les blobs source de
 statique de politique exécuté sur données de fixture, pas sur le checkout
 intégral. Suite complète, Windows natif, A/B fournisseur et certification
 sur le nouveau candidat : NOT_RUN. AIR-003 reste PARTIAL.
+
+
+### Verrou local : vérification réelle du texte avant mutation
+
+Une régression a montré qu'un diff textuel peut modifier la partie ASCII
+d'un blob contenant des octets binaires. Le verrou contrôle maintenant
+l'encodage UTF-8 du diff et des blobs Git cibles exacts, refuse NUL,
+les blobs incohérents et un dépassement de 8 Mio de contenu cible distinct,
+avant `git apply --index`. Un fichier vide régulier reste admissible.
+Le propriétaire explicite traite les changements hors de ce périmètre.
+
+Cinq tests ciblés sur dépôts Git fixtures Linux réussis après correction,
+incluant les refus sans modification, le budget et un patch UTF-8 valide.
+Les sources du routeur et du lecteur Git ont été vérifiées par empreinte de
+blob. Le contrôle statique IA a été exécuté sur données de fixture ; checkout
+complet, suite complète, Windows natif et certification du nouveau HEAD
+restent NOT_RUN. Aucun changement de permission, runtime ou workflow.

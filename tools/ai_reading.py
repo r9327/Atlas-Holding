@@ -45,6 +45,7 @@ MAX_SECTION_RANGES = 128
 MAX_HEADING_BYTES = 256
 MAX_RECEIPT_BYTES = 8 * 1024 * 1024
 MAX_FIRST_PATCH_BYTES = 256 * 1024
+MAX_FIRST_PATCH_TARGET_BYTES = 8 * 1024 * 1024
 
 
 class ReadingError(ValueError):
@@ -595,6 +596,32 @@ def _patch_targets(root: Path, patch: bytes, paths: tuple[str, ...]) -> tuple[st
     return tuple(targets)
 
 
+def _require_text_patch_targets(root: Path, sha: str, targets: tuple[str, ...]) -> None:
+    # A textual hunk can modify an ASCII region of a binary blob. Git's
+    # numstat describes the patch, not the encoding of the committed target.
+    entries = _tree_blobs(root, sha, targets)
+    if set(entries) != set(targets):
+        raise ReadingError("First patch target is not an existing regular Git file")
+    remaining = MAX_FIRST_PATCH_TARGET_BYTES
+    for blob in dict.fromkeys(entries.values()):
+        size_text = _git(root, "cat-file", "-s", blob).strip()
+        if not re.fullmatch(rb"[0-9]{1,9}", size_text):
+            raise ReadingError("Invalid first patch target size")
+        size = int(size_text)
+        if size > remaining:
+            raise ReadingError("First patch target content exceeds inspection budget")
+        remaining -= size
+        raw = _git(root, "cat-file", "blob", blob)
+        if (len(raw) != size or b"\0" in raw
+                or hashlib.sha1(f"blob {size}\0".encode("ascii") + raw,
+                                usedforsecurity=False).hexdigest() != blob):
+            raise ReadingError("First patch target is binary or inconsistent")
+        try:
+            raw.decode("utf-8")
+        except UnicodeError as exc:
+            raise ReadingError("First patch target must be UTF-8 text") from exc
+
+
 def apply_first_patch(root: Path, sha: str, task: str, paths: tuple[str, ...],
                       claimed: bytes, patch: bytes, provider: str = "none", *,
                       lot_paths: tuple[str, ...] = ()) -> dict:
@@ -604,11 +631,16 @@ def apply_first_patch(root: Path, sha: str, task: str, paths: tuple[str, ...],
     if (not isinstance(patch, bytes) or not 0 < len(patch) <= MAX_FIRST_PATCH_BYTES
             or b"\0" in patch):
         raise ReadingError("Expected a bounded nonempty text patch")
+    try:
+        patch.decode("utf-8")
+    except UnicodeError as exc:
+        raise ReadingError("First patch must be UTF-8 text") from exc
     checked = _matching_retrieval_receipt(root, sha, task, paths, claimed, provider, lot_paths)
     if not (checked["head_matches"] and checked["worktree_clean"] and checked["scope_resolved"]):
         raise ReadingError("Receipt requires clean exact HEAD and resolved scope")
     branch = _require_patch_workspace(root, sha)
     targets = _patch_targets(root, patch, paths)
+    _require_text_patch_targets(root, sha, targets)
     _git(root, "apply", "--check", "--index", "--whitespace=error", "-", stdin=patch)
     # Recheck just before writing. A linked worktree still requires a single
     # writer; no claim is made about tools that bypass this command.

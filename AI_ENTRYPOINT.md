@@ -21,6 +21,9 @@ sur une branche de travail dédiée.
 Le contrôle recalcule le reçu, compare HEAD et refuse les fichiers hors
 périmètre. Ce premier patch ne prend en charge que les modifications de
 fichiers texte existants et les place dans l’index sans commit ni push.
+Le diff et les blobs Git cibles doivent être UTF-8 sans octet NUL ; le
+contrôle inspecte au maximum 8 Mio de blobs cibles distincts, sans troncature.
+Un encodage différent ou un budget dépassé impose le parcours du propriétaire.
 L’ajout, la suppression, le renommage, le changement de mode ou un patch
 binaire nécessitent le parcours explicite du propriétaire du dépôt.
 Sans shell, le verrou local ne contrôle pas les écritures GitHub : vérifier

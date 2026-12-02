@@ -99,6 +99,49 @@ class ReadingInventoryTests(unittest.TestCase):
                 self.assertEqual(first["unresolved_paths"], [path])
                 self.assertFalse(first["mutation_authorized"])
 
+    def test_first_patch_rejects_binary_targets_and_non_utf8_patch(self):
+        self.git("config", "core.autocrlf", "false")
+        sources = {
+            "holding/binary.dat": b"old\na\nb\nc\nd\n\x00binary\n",
+            "holding/legacy.txt": b"old\na\nb\nc\nd\n\xfflegacy\n",
+            "holding/text.txt": b"old\na\nb\nc\nd\n",
+        }
+        for path, data in sources.items():
+            (self.root / path).write_bytes(data)
+        sha = self.commit()
+        self.git("remote", "add", "origin", "https://github.com/r9327/Atlas-Holding.git")
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp) / "task"
+            self.git("worktree", "add", "-b", "fixture-text-guard", str(work), sha)
+
+            def apply(path, replacement=b"new"):
+                diff = (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+                        "@@ -1,4 +1,4 @@\n-old\n+").encode("ascii") + replacement + b"\n a\n b\n c\n"
+                receipt = inventory(work, sha, "localized_fix", (path,), receipt=True)["retrieval_receipt"]
+                return ai_reading.apply_first_patch(work, sha, "localized_fix", (path,),
+                                                    json.dumps(receipt).encode("utf-8"), diff)
+
+            for path, replacement in (("holding/binary.dat", b"new"),
+                                      ("holding/legacy.txt", b"new"),
+                                      ("holding/text.txt", b"\xff")):
+                with self.subTest(path=path):
+                    with self.assertRaises(ReadingError):
+                        apply(path, replacement)
+                    self.assertEqual((work / path).read_bytes(), sources[path])
+                    self.assertFalse(subprocess.check_output(
+                        ["git", "-C", str(work), "status", "--porcelain"]))
+            with patch.object(ai_reading, "MAX_FIRST_PATCH_TARGET_BYTES", 4):
+                with self.assertRaises(ReadingError):
+                    apply("holding/text.txt")
+            self.assertFalse(subprocess.check_output(
+                ["git", "-C", str(work), "status", "--porcelain"]))
+            result = apply("holding/text.txt", "nouveau é".encode("utf-8"))
+            self.assertEqual(result["paths"], ["holding/text.txt"])
+            self.assertEqual((work / "holding/text.txt").read_bytes(),
+                             "nouveau é\na\nb\nc\nd\n".encode("utf-8"))
+            self.assertEqual(subprocess.check_output(
+                ["git", "-C", str(work), "status", "--porcelain"]), b"M  holding/text.txt\n")
+
     def test_unknown_and_glob_expand_not_authorize(self):
         for path in ("../outside", "holding/*.py", "new/unknown.py", "holding/new.py", "holding", "a\\b"):
             with self.subTest(path=path):
