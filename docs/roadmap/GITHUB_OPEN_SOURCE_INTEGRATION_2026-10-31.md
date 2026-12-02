@@ -1,6 +1,10 @@
 # Atlas Holding — sélection et intégration de projets open source GitHub
 _Date de recherche : 31 octobre 2026 — cadrage documentaire, **aucune intégration ni installation réalisée**._
 
+## Position dans l'ordre actif des PR — 02/12/2026
+
+La [séquence canonique de #65](https://github.com/r9327/Atlas-Holding/blob/feat/holding-universal-hub-64/ROADMAP.md#ordre-de-réalisation) gouverne le développement : capacités et intelligence avant présentation. Étape 3 : intégrer les outils/services justifiés après les fondations HUB-01/02 et les contrats de capacités #65 ; OS-L01 et les évaluations indépendantes peuvent démarrer plus tôt. Les composants de suivi produisent d'abord des événements/projections testables ; toute UI complète attend l'étape 8. L'ordre interne et toutes les exigences de cette PR restent conservés ; l'ordre de fusion suit les dépendances réelles et les certifications exact-SHA.
+
 ## Objectif et périmètre
 
 Transformer la recherche GitHub en **backlog exhaustif, priorisé et vérifiable** pour augmenter la qualité effective des agents, leur compréhension du code, l'usage des outils, la capacité de diagnostic/correction, les tests autonomes, l'observabilité, la sécurité, la validation Windows et la R&D.
