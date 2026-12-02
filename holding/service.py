@@ -12,7 +12,7 @@ from pathlib import Path
 import signal
 import threading
 import time
-from typing import Callable, Protocol
+from typing import Callable, Protocol, TYPE_CHECKING
 
 from .autonomy import Mission
 from .engine import HoldingEngine, Tick
@@ -22,6 +22,9 @@ from .resource_guard import ResourceGuard
 from .daemon_lease import LeaseError
 from .state_store import StoreError
 from .worker_router import OperationWorkerRouter
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectRegistry, ProjectScope
 
 
 class AgentUnavailable(RuntimeError):
@@ -37,10 +40,21 @@ class TrustedWorker(Protocol):
 class ServiceSettings:
     database: Path
     idle_seconds: float = 2.0
+    project_scope: ProjectScope | None = None
+
+    @classmethod
+    def for_project(cls, registry: ProjectRegistry, name: str, *, expected_digest: str,
+                    idle_seconds: float = 2.0) -> ServiceSettings:
+        scope = registry.open_scope(name, expected_digest=expected_digest)
+        return cls(scope.database, idle_seconds, scope)
 
     def __post_init__(self):
         if not self.database.is_absolute():
             raise ValueError("The service database path must be absolute")
+        if self.project_scope is not None:
+            self.project_scope.verify()
+            if self.database != self.project_scope.database or self.project_scope.profile.repository is None:
+                raise ValueError("Service requires a matching Git project scope")
         if not 0.05 <= self.idle_seconds <= 3600:
             raise ValueError("The polling interval must be between 0.05 and 3600 seconds")
 
@@ -65,9 +79,13 @@ class HoldingService:
                  *, online: Callable[[], bool], recovery_git: GitWorktrees | None = None):
         if not callable(worker) or not callable(getattr(worker, "ready", None)):
             raise AgentUnavailable("A trusted worker with a health check is mandatory")
+        if settings.project_scope is not None and (
+                recovery_git is None or recovery_git.project_scope != settings.project_scope):
+            raise AgentUnavailable("Scoped service requires a matching Git adapter")
         self.settings = settings
         self.worker = worker
-        self.engine = HoldingEngine(settings.database, worker, online=online)
+        self.engine = HoldingEngine(settings.database, worker, online=online,
+                                    _project_scope=settings.project_scope)
         self._stop = threading.Event()
         self._started = False
         self._recovery_git = recovery_git
@@ -93,6 +111,10 @@ class HoldingService:
         The user-onboarded config must choose the binary and repository. A
         roadmap must never choose a process, arguments, or executable path.
         """
+        if git.project_scope != settings.project_scope:
+            raise AgentUnavailable("Git adapter and service settings belong to different projects")
+        if settings.project_scope is not None and health_directory.resolve() != settings.project_scope.root:
+            raise AgentUnavailable("Scoped health directory must be the project root")
         from .executor import AuthorizedGit
         from .process_agent import LocalProcessAgent
         from .code_worker import LocalCodeWorker
@@ -146,6 +168,8 @@ class HoldingService:
                          response_timeout: float = 3.0,
                          package_pin=None) -> None:
         """Explicit trusted installer hook. Never accepted from a roadmap."""
+        if self.settings.project_scope is not None:
+            raise RuntimeError("Scoped MCP supervision requires project-specific enrollment")
         if self._started or self._mcp_supervisor is not None:
             raise RuntimeError("MCP supervisor must be enrolled before daemon start")
         from .mcp_local_inventory import PinnedLocalPlugin
@@ -197,6 +221,8 @@ class HoldingService:
         control_factory=None, health_probe=None,
     ) -> None:
         """Trusted bootstrap hook; never callable from roadmap/model content."""
+        if self.settings.project_scope is not None:
+            raise RuntimeError("Scoped external Git mutations require project-specific authorization")
         if self._started or self._git is None:
             raise RuntimeError("Git push role must be configured before service start")
         from .sync_worker import GitPushMissionWorker
@@ -301,6 +327,7 @@ class HoldingService:
         server = DashboardIpcServer.for_database(
             self.settings.database, secret=secret, engine_id=engine_id,
             control_secret=control_secret,
+            project_scope=self.settings.project_scope,
         )
         try:
             server.start()

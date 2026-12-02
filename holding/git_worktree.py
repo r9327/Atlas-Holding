@@ -8,6 +8,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectScope
 
 _REPO = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 _ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$')
@@ -28,12 +32,29 @@ class Worktree:
 
 class GitWorktrees:
     def __init__(self, canonical_root: str | Path, workspace: str | Path,
-                 repository: str, *, git_executable: str | Path | None = None):
+                 repository: str, *, git_executable: str | Path | None = None,
+                 _project_scope: ProjectScope | None = None):
         if not _REPO.fullmatch(repository) or any(part in ('.', '..') for part in repository.split('/')):
             raise GitSafetyError('Expected explicit owner/repo')
         self.root = Path(canonical_root).resolve(strict=True)
         self.workspace = Path(workspace).resolve()
         self.repository = repository
+        self.project_scope = _project_scope
+        self._branch_prefix = "holding"
+        if _project_scope is not None:
+            _project_scope.verify()
+            profile = _project_scope.profile
+            if (profile.repository != repository or profile.branch is None
+                    or self.root != _project_scope.checkout
+                    or self.workspace != _project_scope.workspace):
+                raise GitSafetyError("Git checkout differs from project scope")
+            prefix = f"{profile.branch}/p-{profile.name}"
+            if (len(prefix) + 81 > 200 or prefix.startswith("refs/")
+                    or prefix.split("/")[0].lower() in _PROTECTED
+                    or any(part.startswith(".") or part.endswith(".lock")
+                           for part in prefix.split("/"))):
+                raise GitSafetyError("Unsafe project Git branch namespace")
+            self._branch_prefix = prefix
         # Freeze the executable path at supervisor initialization: a later
         # untrusted PATH change must never swap Git for an arbitrary program.
         candidate = git_executable if git_executable is not None else shutil.which('git')
@@ -51,6 +72,17 @@ class GitWorktrees:
         self.git_executable = resolved
         if self.root == self.workspace or self.root in self.workspace.parents or self.workspace in self.root.parents:
             raise GitSafetyError('Workspace must be isolated from the canonical checkout')
+
+    @classmethod
+    def for_project(cls, scope: ProjectScope, *, git_executable: str | Path | None = None) -> GitWorktrees:
+        from .project_registry import ProjectScope
+        if not isinstance(scope, ProjectScope) or scope.profile.repository is None:
+            raise GitSafetyError("Explicit Git project scope required")
+        scope.verify()
+        if not scope.checkout.is_dir():
+            raise GitSafetyError("Provision a separate canonical checkout in the project scope")
+        return cls(scope.checkout, scope.workspace, scope.profile.repository,
+                   git_executable=git_executable, _project_scope=scope)
 
     def _git(self, *args: str, cwd: Path | None = None, timeout: int = 30) -> str:
         """Fixed Git argv, bounded output and a terminated process tree on failure.
@@ -135,6 +167,17 @@ class GitWorktrees:
                         LocalProcessAgent._stop_tree(process)
 
     def inspect_canonical(self) -> None:
+        if self.project_scope is not None:
+            from .project_registry import _check_directory_chain
+            self.project_scope.verify()
+            # No shared Git common directory or linked checkout for a scoped
+            # runtime. Each project's writer lease protects its own checkout.
+            git_dir = self.root / ".git"
+            _check_directory_chain(git_dir)
+            common = Path(self._git("rev-parse", "--path-format=absolute",
+                                    "--git-common-dir")).resolve(strict=True)
+            if common != git_dir:
+                raise GitSafetyError("Canonical Git metadata escapes project checkout")
         root = Path(self._git('rev-parse', '--show-toplevel')).resolve(strict=True)
         if root != self.root:
             raise GitSafetyError('Canonical root mismatch')
@@ -150,7 +193,9 @@ class GitWorktrees:
     def _branch(self, mission_id: str) -> str:
         if not _ID.fullmatch(mission_id):
             raise GitSafetyError('Unsafe mission name')
-        return f'holding/{mission_id}'
+        if self.project_scope is not None and (mission_id.endswith((".", ".lock")) or ".." in mission_id):
+            raise GitSafetyError("Unsafe scoped mission branch")
+        return f'{self._branch_prefix}/{mission_id}'
 
     def create(self, mission_id: str, *, base: str = 'main') -> Worktree:
         if base not in _PROTECTED:

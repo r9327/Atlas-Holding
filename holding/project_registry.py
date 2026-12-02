@@ -54,6 +54,30 @@ class ProjectScope:
     def workspace(self) -> Path:
         return self.root / "workspace"
 
+    @property
+    def checkout(self) -> Path:
+        """Canonical Git checkout location; provisioning is explicit."""
+        return self.root / "checkout"
+
+    def verify(self) -> None:
+        if (self.digest != self.profile.digest
+                or self.root.name != "p-" + self.profile.name
+                or self.root.parent.name != "project-data"):
+            raise ProjectRegistryError("invalid project scope identity")
+        _check_directory_chain(self.root)
+        marker = self.root / "identity"
+        if not _safe_existing(marker):
+            raise ProjectRegistryError("project scope identity missing")
+        expected = _scope_identity(self.profile.name, self.digest)
+        with marker.open("rb") as stream:
+            if stream.read(len(expected) + 1) != expected:
+                raise ProjectRegistryError("project scope identity mismatch")
+        _check_scope_files(self)
+        for directory in (self.workspace, self.artifacts):
+            if not _safe_existing(directory, directory=True):
+                raise ProjectRegistryError("project scope directory missing")
+        _safe_existing(self.checkout, directory=True)
+
 
 def _safe_existing(path: Path, *, directory: bool = False) -> bool:
     try:
@@ -104,6 +128,10 @@ def _scope_root(folder: Path, name: str) -> Path:
     # Names were validated by the registry. A prefix also avoids Windows
     # device names even for historically valid v1 profile IDs.
     return folder / "project-data" / ("p-" + name)
+
+
+def _scope_identity(name: str, digest: str) -> bytes:
+    return f"project-scope/v1\n{name}\n{digest}\n".encode("ascii")
 
 
 def _check_scope_files(scope: ProjectScope) -> None:
@@ -272,18 +300,13 @@ class ProjectRegistry:
         _scope_directory(root)
         scope = ProjectScope(entry.profile, entry.digest, root)
         marker = root / "identity"
-        expected = f"project-scope/v1\n{entry.profile.name}\n{entry.digest}\n".encode("ascii")
-        if _safe_existing(marker):
-            with marker.open("rb") as stream:
-                if stream.read(len(expected) + 1) != expected:
-                    raise ProjectRegistryError("project scope identity mismatch")
-        else:
+        if not _safe_existing(marker):
             if any(root.iterdir()):
                 raise ProjectRegistryError("unbound project directory is not empty")
-            _atomic_write(root, marker, expected)
-        _check_scope_files(scope)
+            _atomic_write(root, marker, _scope_identity(entry.profile.name, entry.digest))
         _scope_directory(scope.artifacts)
         _scope_directory(scope.workspace)
+        scope.verify()
         return scope
 
     @_exclusive_registry_write

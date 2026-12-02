@@ -16,6 +16,8 @@ class AuthorizedGit:
     """
 
     def __init__(self, store: StateStore, git: GitWorktrees, lease: DaemonLease):
+        if store.project_scope != git.project_scope:
+            raise GitSafetyError("Git adapter and state store belong to different project scopes")
         self.store = store
         self.git = git
         self.lease = lease

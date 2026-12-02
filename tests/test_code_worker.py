@@ -10,7 +10,10 @@ from holding.autonomy import Mission, StandingGrant
 from holding.code_worker import CodePlanError, LocalCodeWorker
 from holding.daemon_lease import DaemonLease
 from holding.executor import AuthorizedGit
-from holding.git_worktree import GitWorktrees
+from holding.git_worktree import GitWorktrees, GitSafetyError
+from holding.control import ControlPlane
+from holding.project_registry import ProjectRegistry
+from holding.service import HoldingService, ServiceSettings, AgentUnavailable
 from holding.process_agent import AgentProgram, LocalProcessAgent
 from holding.state_store import StateStore
 from holding.roadmap_import import RoadmapImporter
@@ -363,5 +366,88 @@ else:
         self.assertFalse(worker.ready())
         with self.assertRaises(Exception):worker(Mission('job',REPO))
         self.assertFalse((self.root/'trees'/'job').exists())
+
+class ScopedCodeRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.registry = ProjectRegistry(self.root / "registry")
+        self.agent_path = self.root / "agent.py"
+        self.agent_path.write_text(
+            "import json,sys\n"
+            "r=json.load(sys.stdin)\n"
+            "if r['action']=='health':\n"
+            " print(json.dumps({'protocol':1,'action':'health','status':'ok','agent_ready':True}))\n"
+            "else:\n"
+            " print(json.dumps({'protocol':1,'action':'plan_patch','status':'ok',"
+            "'plan':{'files':[{'path':'feature.py','content':'answer=42\\n'}],"
+            "'commit_message':'feat: scoped candidate'}}))\n", encoding="utf-8")
+        self.program = AgentProgram(Path(sys.executable).resolve(), (str(self.agent_path),), timeout_seconds=5)
+        self.settings = []
+        self.adapters = []
+        for name in ("project-one", "project-two"):
+            entry = self.registry.register(json.dumps({
+                "schema": "project-profile/v1", "name": name, "repository": "example/project",
+                "branch": "feat/candidate", "checkout_dir": name + "-work",
+                "commands": {"test": ["python", "-m", "unittest"]}, "adapters": []}))
+            settings = ServiceSettings.for_project(self.registry, name, expected_digest=entry.digest)
+            scope = settings.project_scope
+            scope.checkout.mkdir()
+            git(scope.checkout, "init", "-b", "main")
+            git(scope.checkout, "config", "user.name", "Runner")
+            git(scope.checkout, "config", "user.email", "runner@example.invalid")
+            (scope.checkout / "README.md").write_text("base", encoding="utf-8")
+            git(scope.checkout, "add", "README.md")
+            git(scope.checkout, "commit", "-m", "init")
+            git(scope.checkout, "remote", "add", "origin", "https://github.com/example/project.git")
+            with ControlPlane.for_project(self.registry, name, expected_digest=entry.digest) as control:
+                control.import_roadmap(json.dumps({
+                    "repo": "example/project", "missions": [
+                        {"id": "same-id", "operation": "code", "acceptance": ["feature.py works"]}]}),
+                    source="operator")
+                control.store.grant_for_onboarding(StandingGrant(
+                    "example/project", frozenset({"code", "commit"}), int(time.time()) + 600))
+            self.settings.append(settings)
+            self.adapters.append(GitWorktrees.for_project(scope))
+
+    def test_scoped_engine_runs_existing_code_worker_without_cross_project_writes(self):
+        initial = [git(s.project_scope.checkout, "rev-parse", "HEAD") for s in self.settings]
+        for i, (settings, adapter) in enumerate(zip(self.settings, self.adapters)):
+            with HoldingService.from_local_agent(
+                    settings, program=self.program, git=adapter,
+                    health_directory=settings.project_scope.root, online=lambda: False) as service:
+                service.start()
+                outcome = service.engine.tick()
+                self.assertEqual((outcome.action, outcome.mission_id), ("QA_PENDING", "same-id"))
+                stored = service.engine.store.mission("same-id")
+                self.assertEqual(stored.state, "QA_PENDING")
+                self.assertEqual(stored.evidence_sha, "")
+                self.assertNotEqual(stored.candidate_sha, initial[i])
+                self.assertEqual(adapter.inspect("same-id").branch,
+                                 f"feat/candidate/p-{settings.project_scope.profile.name}/same-id")
+                self.assertEqual(git(settings.project_scope.checkout, "rev-parse", "HEAD"), initial[i])
+                self.assertEqual((adapter.workspace / "same-id" / "feature.py").read_text(), "answer=42\n")
+            if i == 0:
+                with ControlPlane.for_project(self.registry, "project-two",
+                        expected_digest=self.settings[1].project_scope.digest) as other:
+                    self.assertEqual(other.store.mission("same-id").state, "READY")
+                self.assertEqual(list(self.adapters[1].workspace.iterdir()), [])
+
+    def test_cross_scope_adapter_rejected_before_agent_launch(self):
+        settings = self.settings[0]
+        with self.assertRaisesRegex(AgentUnavailable, "different projects"):
+            HoldingService.from_local_agent(
+                settings, program=self.program, git=self.adapters[1],
+                health_directory=settings.project_scope.root, online=lambda: False)
+        with ControlPlane.for_project(self.registry, "project-one",
+                expected_digest=settings.project_scope.digest) as control:
+            lease = DaemonLease(control.store.path, heartbeat=False)
+            with self.assertRaisesRegex(GitSafetyError, "different project scopes"):
+                AuthorizedGit(control.store, self.adapters[1], lease)
+        self.assertEqual(list(self.adapters[0].workspace.iterdir()), [])
+        self.assertEqual(list(self.adapters[1].workspace.iterdir()), [])
+
+
 
 if __name__=='__main__':unittest.main()

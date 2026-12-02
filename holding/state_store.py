@@ -57,12 +57,10 @@ class StateStore:
         self.path = Path(path)
         self._project_scope = _project_scope
         if _project_scope is not None:
-            from .project_registry import ProjectScope, _check_scope_files
-            if (not isinstance(_project_scope, ProjectScope)
-                    or self.path != _project_scope.database
-                    or _project_scope.digest != _project_scope.profile.digest):
+            from .project_registry import ProjectScope
+            if not isinstance(_project_scope, ProjectScope) or self.path != _project_scope.database:
                 raise StoreError("Invalid project storage scope")
-            _check_scope_files(_project_scope)
+            _project_scope.verify()
         else:
             # Legacy callers may not initialize an unbound database inside a
             # reserved project space. The SQLite marker also protects copies.
@@ -118,6 +116,10 @@ class StateStore:
         elif self.db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").fetchone():
             raise StoreError("Existing database has no project identity; explicit migration required")
+
+    @property
+    def project_scope(self) -> ProjectScope | None:
+        return self._project_scope
 
     def require_project_repository(self, repo: str) -> None:
         """Enforce the existing Git mission boundary for scoped stores only."""

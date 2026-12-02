@@ -203,23 +203,30 @@ class DashboardIpcServer:
 
     @classmethod
     def for_database(cls, database: Path, *, engine_id: str, secret: bytes,
-                     control_secret: bytes | None = None):
+                     control_secret: bytes | None = None, project_scope=None):
+        if project_scope is not None:
+            from .project_registry import ProjectScope
+            if not isinstance(project_scope, ProjectScope) or database != project_scope.database:
+                raise DashboardIpcError("Dashboard database differs from project scope")
+            project_scope.verify()
         if (not isinstance(database, Path) or not database.is_absolute()
                 or not database.is_file() or database.is_symlink()):
             raise DashboardIpcError("Existing trusted database required")
         if not isinstance(engine_id, str) or not engine_id:
             raise DashboardIpcError("Trusted engine identity required")
 
-        def project() -> bytes:
+        def open_control():
             from .control import ControlPlane
+            return ControlPlane(database, _project_scope=project_scope)
+
+        def project() -> bytes:
             from .control_center_projection import project_dashboard_snapshot
-            with ControlPlane(database) as control:
+            with open_control() as control:
                 return project_dashboard_snapshot(
                     control, engine_id=engine_id, now_epoch=int(time.time()),
                 )
         def apply_control(operation: bytes) -> None:
-            from .control import ControlPlane
-            with ControlPlane(database) as control:
+            with open_control() as control:
                 if operation == b"P":
                     control.pause()
                 elif operation == b"R":

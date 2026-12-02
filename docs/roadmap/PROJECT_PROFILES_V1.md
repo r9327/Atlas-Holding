@@ -53,8 +53,17 @@ sans prétendre à un gain temporel mesuré). La relecture après claim et les
 contrôles Git utilisent désormais `StateStore.mission(id)` sur la clé primaire
 (HOPT-024/035) plutôt qu'une désérialisation complète de la file ; fixture
 1000 missions, EXPLAIN SEARCH et un seul décodage. Aucun benchmark de
-latence ou RAM natif revendiqué. Le moteur, les autres consommateurs de SQLite et les
-services hors Git autonomes ne sont pas encore raccordés à ce point d'entrée.
+latence ou RAM natif revendiqué. Le moteur local existant est raccordé par `ServiceSettings.for_project`
+et `GitWorktrees.for_project`, avec checkout provisionné explicitement
+dans `checkout/`, workspace distinct et scope vérifié avant les mutations.
+Pour les nouveaux runtimes scoped, la branche du profil est un namespace :
+`<branch>/p-<name>/<mission-id>`. Les branches historiques `holding/<id>`
+restent inchangées ; aucune migration de worktree implicite. Git local,
+journal, lease, checkpoint QA_PENDING et récupération réutilisent leurs
+owners. Le dashboard IPC peut ouvrir le scope explicite. Les mutations
+GitHub distantes, MCP, setup et QA externes nécessitent encore un
+raccordement et une qualification scoped ; pas d'activation implicite.
+Les services hors Git autonomes restent à raccorder au cycle de mission.
 Premier service hors Git invoqué explicitement par l'opérateur :
 `project_registry_cli --root PATH import-documents NAME --expected-digest SHA256`.
 Réutilise le Documentaliste existant sur `workspace/` vers `artifacts/`,

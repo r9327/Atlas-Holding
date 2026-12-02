@@ -8,12 +8,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import threading
-from typing import Callable, Protocol
+from typing import Callable, Protocol, TYPE_CHECKING
 
 from .autonomy import Mission
 from .daemon_lease import DaemonLease, LeaseError
 from .process_agent import AgentInterrupted
 from .state_store import StateStore, StoreError
+
+if TYPE_CHECKING:
+    from .project_registry import ProjectScope
 
 
 class Worker(Protocol):
@@ -41,8 +44,12 @@ class Tick:
 
 class HoldingEngine:
     def __init__(self, db_path: str | Path, worker: Worker, *, online: Callable[[], bool],
-                 supported_operations: frozenset[str] | None = None):
-        self.store = StateStore(db_path)
+                 supported_operations: frozenset[str] | None = None,
+                 _project_scope: ProjectScope | None = None):
+        if _project_scope is not None and _project_scope.profile.repository is None:
+            raise StoreError("Non-Git service mission contract is not yet available")
+        self.store = (StateStore(db_path) if _project_scope is None else
+                      StateStore(db_path, _project_scope=_project_scope))
         self.worker = worker
         self.online = online
         self.supported_operations = supported_operations
