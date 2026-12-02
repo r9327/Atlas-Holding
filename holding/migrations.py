@@ -1,7 +1,8 @@
 """Versioned core schema upgrades, with verified snapshot before mutation.
 
-Call only from the trusted daemon while holding its exclusive lease. An upgrade
-failure is fatal; it never silently continues with a partly upgraded database.
+Schema upgrades require the trusted daemon's exclusive lease. Offline
+project migration is an explicit operator preparation, not runtime activation.
+Failures never silently continue with a partly upgraded database.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from .schema import (
     MODEL_SCHEMA_V1, RUNTIME_SCHEMA_V2, RUNTIME_SCHEMA_V3,
     RUNTIME_SCHEMA_V4, RUNTIME_SCHEMA_V5, apply_schema,
 )
-from .state_store import StateStore, StoreError, _PROJECT_SCOPE_KEY
+from .state_store import StateStore, StoreError, _PROJECT_SCOPE_KEY, _PROJECT_MIGRATION_KEY
 
 if TYPE_CHECKING:
     from .project_registry import ProjectRegistry
@@ -59,8 +60,11 @@ def _validate_legacy_project(db: sqlite3.Connection, repository: str) -> tuple[i
         "SELECT name FROM sqlite_master WHERE type='table'")}
     if not {"missions", "grants", "events", "settings"} <= tables:
         raise StoreError("Not a legacy Holding database")
-    settings = dict(db.execute("SELECT key,value FROM settings"))
-    if _PROJECT_SCOPE_KEY in settings:
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone():
+        raise StoreError("Unexpected legacy database executable schema")
+    settings = dict(db.execute("SELECT key,value FROM settings WHERE key IN (?,?,?)",
+                               (_PROJECT_SCOPE_KEY, _PROJECT_MIGRATION_KEY, "stop_requested")))
+    if _PROJECT_SCOPE_KEY in settings or _PROJECT_MIGRATION_KEY in settings:
         raise StoreError("Snapshot already belongs to a project")
     if settings.get("stop_requested") != "1":
         raise StoreError("Stop the legacy installation before making a snapshot")
@@ -85,6 +89,36 @@ def _validate_legacy_project(db: sqlite3.Connection, repository: str) -> tuple[i
     return version, db.execute("SELECT COUNT(*) FROM missions").fetchone()[0]
 
 
+def snapshot_stopped_project(registry: ProjectRegistry, name: str, *,
+                             expected_profile_digest: str, source: Path,
+                             destination: Path) -> Snapshot:
+    """Capture a consistent read-only legacy backup after operator shutdown."""
+    from .project_registry import _safe_existing, _check_directory_chain
+    entry = registry.resolve(name, expected_digest=expected_profile_digest)
+    repository = entry.profile.repository
+    if repository is None:
+        raise StoreError("Legacy Git database requires a Git project")
+    source, destination = Path(source).absolute(), Path(destination).absolute()
+    _check_directory_chain(source.parent)
+    _check_directory_chain(destination.parent)
+    if not _safe_existing(source):
+        raise StoreError("Legacy database must exist")
+    for suffix in ("-wal", "-shm", "-journal"):
+        _safe_existing(source.with_name(source.name + suffix))
+    try:
+        # A read transaction pins validation and the backup to the same state.
+        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True,
+                                     timeout=8, isolation_level=None)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("BEGIN")
+            _validate_legacy_project(db, repository)
+            result = create_snapshot(db, destination)
+            db.execute("COMMIT")
+            return result
+    except (sqlite3.Error, BackupError, OSError) as exc:
+        raise StoreError("Legacy snapshot could not be created") from exc
+
+
 def prepare_project_migration(registry: ProjectRegistry, name: str, *,
                               expected_profile_digest: str, snapshot: Path,
                               expected_snapshot_digest: str) -> ProjectMigration:
@@ -106,6 +140,9 @@ def prepare_project_migration(registry: ProjectRegistry, name: str, *,
     _check_directory_chain(snapshot.parent)
     if not _safe_existing(snapshot) or not _safe_existing(snapshot.with_suffix(snapshot.suffix + ".sha256")):
         raise StoreError("Verified snapshot and manifest required")
+    for suffix in ("-wal", "-shm", "-journal"):
+        if _safe_existing(snapshot.with_name(snapshot.name + suffix)):
+            raise StoreError("Source snapshot must be standalone")
     if digest_file(snapshot) != expected_snapshot_digest:
         raise StoreError("Source snapshot digest differs")
     scope = registry.open_scope(name, expected_digest=expected_profile_digest)
@@ -129,8 +166,8 @@ def prepare_project_migration(registry: ProjectRegistry, name: str, *,
                 db.executemany(
                     "INSERT INTO settings(key,value) VALUES(?,?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    ((_PROJECT_SCOPE_KEY, scope.digest), ("paused", "1"),
-                     ("stop_requested", "1")))
+                    ((_PROJECT_SCOPE_KEY, scope.digest), (_PROJECT_MIGRATION_KEY, "1"),
+                     ("paused", "1"), ("stop_requested", "1")))
                 # Preserve grant records, but never duplicate usable authority.
                 db.execute("UPDATE grants SET enabled=0")
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "

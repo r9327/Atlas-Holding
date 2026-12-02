@@ -31,6 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     scope = actions.add_parser("scope", help="reserve or reopen an isolated local data space")
     scope.add_argument("name")
     scope.add_argument("--expected-digest", required=True)
+    backup = actions.add_parser("snapshot-legacy", help="backup a stopped legacy database")
+    backup.add_argument("name")
+    backup.add_argument("--expected-digest", required=True)
+    backup.add_argument("--source", type=Path, required=True)
+    backup.add_argument("--destination", type=Path, required=True)
     migrate = actions.add_parser("prepare-migration", help="stage a stopped legacy snapshot, without activation")
     migrate.add_argument("name")
     migrate.add_argument("--expected-digest", required=True)
@@ -85,6 +90,18 @@ def main(argv: list[str] | None = None) -> int:
                    "kind": result.profile.kind, "digest": result.digest,
                    "database": str(result.database), "workspace": str(result.workspace),
                    "artifacts": str(result.artifacts), "execution_performed": False}
+        elif args.action == "snapshot-legacy":
+            from .migrations import snapshot_stopped_project
+            from .state_store import StoreError
+            try:
+                snapshot = snapshot_stopped_project(
+                    registry, args.name, expected_profile_digest=args.expected_digest,
+                    source=args.source, destination=args.destination)
+            except StoreError as exc:
+                raise ProjectRegistryError(str(exc)) from exc
+            out = {"status": "LEGACY_SNAPSHOT", "database": str(snapshot.database),
+                   "digest": snapshot.digest, "bytes_written": snapshot.bytes_written,
+                   "execution_performed": False}
         elif args.action == "prepare-migration":
             from .migrations import prepare_project_migration
             from .state_store import StoreError

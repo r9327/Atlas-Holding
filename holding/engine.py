@@ -85,6 +85,7 @@ class HoldingEngine:
     def reset_stop(self) -> None:
         """Trusted control-plane only: explicitly clear a persistent stop."""
         with self.store._transaction():
+            self.store.require_project_activation()
             self.store.db.execute("INSERT INTO settings(key,value) VALUES('stop_requested','0') "
                                   "ON CONFLICT(key) DO UPDATE SET value='0'")
             self.store._event(None, 'STOP_RESET')

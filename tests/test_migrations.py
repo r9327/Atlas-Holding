@@ -10,7 +10,7 @@ from holding.autonomy import Mission, StandingGrant
 from holding.control import ControlPlane
 from holding.project_registry import ProjectRegistry
 from holding.daemon_lease import DaemonLease
-from holding.migrations import CURRENT_SCHEMA, SchemaMigrator, prepare_project_migration
+from holding.migrations import CURRENT_SCHEMA, SchemaMigrator, prepare_project_migration, snapshot_stopped_project
 from holding.schema import (
     CORE_SCHEMA, MODEL_SCHEMA_V1, RUNTIME_SCHEMA_V2, RUNTIME_SCHEMA_V3,
     apply_schema,
@@ -252,6 +252,13 @@ class ProjectMigrationTests(unittest.TestCase):
             self.assertTrue(control.snapshot().stop_requested)
             self.assertEqual(len(control.store._grants()), 1)
             self.assertFalse(control.store._grants()[0].enabled)
+            self.assertTrue(control.store.migration_pending())
+            for action in (control.resume, control.clear_stop_for_restart,
+                           lambda: control.store.grant_for_onboarding(StandingGrant(
+                               "r9327/Dof-Atlas", frozenset({"code"}), 9999999999))):
+                with self.assertRaisesRegex(StoreError, "pending explicit cutover"):
+                    action()
+            self.assertEqual(control.store.claim_next(online=True).action, "WAIT")
             self.assertEqual(control.store.db.execute("SELECT COUNT(*) FROM mission_specs").fetchone()[0], 2)
             self.assertEqual(control.store.db.execute("SELECT COUNT(*) FROM roadmap_versions").fetchone()[0], 1)
         with self.assertRaisesRegex(StoreError, "unused"):
@@ -261,6 +268,31 @@ class ProjectMigrationTests(unittest.TestCase):
         with StateStore(restored) as store:
             self.assertTrue(store._grants()[0].enabled)
             self.assertEqual(len(store.missions()), 2)
+
+    def test_operator_snapshot_reads_stopped_source_without_writing(self):
+        snap = self.snapshot()
+        before = digest_file(self.source)
+        result = snapshot_stopped_project(
+            self.registry, self.entry.profile.name, expected_profile_digest=self.entry.digest,
+            source=self.source, destination=self.root / "operator.sqlite")
+        self.assertEqual(digest_file(self.source), before)
+        self.assertEqual(digest_file(snap.database), snap.digest)
+        self.assertEqual(self.prepare(result).mission_count, 2)
+
+    def test_operator_snapshot_refuses_running_installation(self):
+        self.snapshot(stopped=False)
+        dest = self.root / "operator.sqlite"
+        with self.assertRaisesRegex(StoreError, "Stop the legacy"):
+            snapshot_stopped_project(self.registry, self.entry.profile.name,
+                                     expected_profile_digest=self.entry.digest,
+                                     source=self.source, destination=dest)
+        self.assertFalse(dest.exists())
+
+    def test_snapshot_with_sidecar_refused(self):
+        snap = self.snapshot()
+        Path(str(snap.database) + "-wal").write_bytes(b"unexpected")
+        with self.assertRaisesRegex(StoreError, "standalone"):
+            self.prepare(snap)
 
     def test_foreign_history_refused_without_publishing(self):
         snap = self.snapshot(foreign=True)

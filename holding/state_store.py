@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from .project_registry import ProjectScope
 
 _PROJECT_SCOPE_KEY = "project_scope_digest"
+_PROJECT_MIGRATION_KEY = "project_migration_pending"
 
 SHA_RE = re.compile(r"^[a-fA-F0-9]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -228,6 +229,7 @@ class StateStore:
             raise StoreError("Invalid grant scope")
 
     def _write_grant_rows(self, grant: StandingGrant) -> None:
+        self.require_project_activation()
         for operation in sorted(grant.operations):
             self.db.execute(
                 """INSERT INTO grants(repo,operation,expires_epoch,enabled) VALUES(?,?,?,?)
@@ -289,6 +291,7 @@ class StateStore:
         except StandingGrantError as exc:
             raise StoreError("Invalid GitHub onboarding grant") from exc
         with self._transaction():
+            self.require_project_activation()
             self._assert_daemon_fence(lease_owner)
             try:
                 self.db.execute(
@@ -318,6 +321,7 @@ class StateStore:
     ) -> tuple[bytes, str]:
         """Revalidate persisted consent and bind a fresh exact-SHA receipt."""
         self.require_project_repository(repository)
+        self.require_project_activation()
         try:
             row = self.db.execute(
                 "SELECT * FROM github_authorization_grants WHERE repo=?",
@@ -347,8 +351,20 @@ class StateStore:
             raise StoreError("GitHub authorization revalidation failed") from exc
         return receipt, hashlib.sha256(receipt).hexdigest()
 
+    def migration_pending(self) -> bool:
+        if self._project_scope is None:
+            return False
+        return self.db.execute("SELECT 1 FROM settings WHERE key=?",
+                               (_PROJECT_MIGRATION_KEY,)).fetchone() is not None
+
+    def require_project_activation(self) -> None:
+        if self.migration_pending():
+            raise StoreError("Project migration pending explicit cutover")
+
     def set_paused(self, paused: bool) -> None:
         with self._transaction():
+            if not paused:
+                self.require_project_activation()
             self.db.execute("UPDATE settings SET value=? WHERE key='paused'", ("1" if paused else "0",))
             self._event(None, "PAUSED" if paused else "RESUMED")
 
@@ -362,7 +378,7 @@ class StateStore:
         Read inside BEGIN IMMEDIATE when claiming or settling work, so a
         concurrent control-plane STOP cannot interleave with that mutation.
         """
-        if self._paused():
+        if self._paused() or self.migration_pending():
             return True
         row = self.db.execute(
             "SELECT value FROM settings WHERE key='stop_requested'").fetchone()

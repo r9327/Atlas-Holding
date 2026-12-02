@@ -54,11 +54,16 @@ services hors Git ne sont pas encore raccordés à ce point d'entrée.
 La préparation de migration utilise `holding/migrations.py` et le backup SQLite
 existant : `project_registry_cli --root PATH prepare-migration NAME
 --expected-digest SHA256 --snapshot PATH --snapshot-digest SHA256`.
-Elle exige un snapshot vérifié d'une installation STOP, lease libérée et
+Créer ce snapshot via `project_registry_cli --root PATH snapshot-legacy NAME
+--expected-digest SHA256 --source PATH --destination PATH`, après arrêt
+effectif des processus de l'ancienne installation. Lecture seule et backup
+sur transaction SQLite cohérente ; la destination ne doit pas exister.
+La préparation exige un snapshot vérifié d'une installation STOP, lease libérée et
 aucune mission RUNNING ; refuse les historiques d'autres dépôts et les
 destinations occupées. La copie complète conserve les IDs, dépendances,
 versions et preuves, épingle l'identité projet, reste STOP/PAUSE et désactive
-les grants copiés. Le snapshot et la base d'origine restent intacts.
+les grants copiés. Le marqueur durable `project_migration_pending` interdit
+reprise, effacement du STOP et réattribution de grants avant cutover explicite. Le snapshot et la base d'origine restent intacts.
 L'activation/cutover, le transfert des artefacts externes et la revalidation
 des preuves et permissions sur la nouvelle cible restent distincts ; aucune
 installation n'est déplacée automatiquement. Un historique multi-dépôts

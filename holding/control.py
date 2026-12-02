@@ -232,6 +232,7 @@ class ControlPlane:
     def clear_stop_for_restart(self) -> None:
         """Trusted operator action only: never resume a STOP implicitly."""
         with self.store._transaction():
+            self.store.require_project_activation()
             self.store.db.execute("INSERT INTO settings(key,value) VALUES('stop_requested','0') "
                                   "ON CONFLICT(key) DO UPDATE SET value='0'")
             self.store._event(None, "STOP_RESET")
