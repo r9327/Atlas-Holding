@@ -24,8 +24,10 @@ avec `--receipt-only`, puis appliquer le patch par le même outil avec
 sans modifier le worktree ; il doit être propre, lié au clone Holding et
 sur une branche de travail dédiée.
 
-Le contrôle recalcule le reçu, compare HEAD et refuse les fichiers hors
-périmètre. Ce premier patch ne prend en charge que les modifications de
+Le contrôle recalcule le reçu v2, lie la branche et l'empreinte locale du
+worktree, compare HEAD et refuse les fichiers hors périmètre. Générer et
+vérifier le reçu dans le même worktree ; après un changement de branche,
+un déplacement ou une migration de l'ancien format v1, le régénérer. Ce premier patch ne prend en charge que les modifications de
 fichiers texte existants et les place dans l’index sans commit ni push.
 Le diff et les blobs Git cibles doivent être UTF-8 sans octet NUL ; le
 contrôle inspecte au maximum 8 Mio de blobs cibles distincts, sans troncature.

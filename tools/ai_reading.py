@@ -300,11 +300,39 @@ def _canonical_receipt(payload: dict) -> bytes:
                       ensure_ascii=True, allow_nan=False).encode("ascii")
 
 
-def _retrieval_receipt(report: dict, retrieved: list[tuple[Document, str]]) -> dict:
+def _workspace_binding(root: Path, ref: bytes, locations: list[bytes]) -> dict:
+    if len(locations) != 2 or (ref != b"HEAD" and not ref.startswith(b"refs/heads/")):
+        raise ReadingError("Git workspace identity unavailable")
+    try:
+        branch = None if ref == b"HEAD" else ref.decode("utf-8")
+        canonical_paths = [os.path.normcase(str(path.resolve(strict=True))) for path in (
+            root, *(Path(os.fsdecode(value)) for value in locations),
+        )]
+    except (OSError, RuntimeError, UnicodeError) as exc:
+        raise ReadingError("Git workspace identity unavailable") from exc
+    digest = hashlib.sha256(_canonical_receipt({"locations": canonical_paths})).hexdigest()
+    return {"branch_ref": branch, "worktree_sha256": digest}
+
+
+def _workspace_state(root: Path) -> tuple[bytes, list[bytes]]:
+    fields = _git(root, "rev-parse", "--symbolic-full-name", "HEAD", "--path-format=absolute",
+                  "--git-dir", "--git-common-dir").splitlines()
+    if len(fields) != 3:
+        raise ReadingError("Git workspace identity unavailable")
+    return fields[0], fields[1:]
+
+
+def _receipt_workspace(root: Path) -> dict:
+    ref, locations = _workspace_state(root)
+    return _workspace_binding(root, ref, locations)
+
+
+def _retrieval_receipt(report: dict, retrieved: list[tuple[Document, str]], workspace: dict) -> dict:
     """Describe exact retrieved bytes; not an agent assertion or execution grant."""
     receipt = {
-        "schema_version": 1,
+        "schema_version": 2,
         "kind": "HOLDING_CONTRIBUTION_RETRIEVAL_ONLY",
+        "workspace": workspace,
         "commit": report["commit"], "task": report["task"],
         "provider": report["provider"], "advisory_risk": report["advisory_risk"],
         "requested_paths": report["requested_paths"],
@@ -520,7 +548,7 @@ def inventory(root: Path, sha: str, task: str, paths: tuple[str, ...],
     if include_contracts:
         report["contract_texts"] = {doc.path: content for doc, content in retrieved}
     if receipt:
-        report["retrieval_receipt"] = _retrieval_receipt(report, retrieved)
+        report["retrieval_receipt"] = _retrieval_receipt(report, retrieved, _receipt_workspace(root))
     return report
 
 
@@ -564,14 +592,15 @@ def _matching_retrieval_receipt(root: Path, sha: str, task: str, paths: tuple[st
     return expected
 
 
-def _require_patch_workspace(root: Path, sha: str) -> str:
-    branch = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD").strip()
-    if not branch or branch.lower() in {b"main", b"master"}:
+def _require_patch_workspace(root: Path, sha: str, expected_workspace: dict) -> str:
+    ref, locations = _workspace_state(root)
+    branch = ref.removeprefix(b"refs/heads/")
+    if not ref.startswith(b"refs/heads/") or not branch or branch.lower() in {b"main", b"master"}:
         raise ReadingError("A dedicated non-main branch is required")
-    locations = _git(root, "rev-parse", "--path-format=absolute",
-                     "--git-dir", "--git-common-dir").splitlines()
-    if len(locations) != 2 or locations[0] == locations[1]:
+    if locations[0] == locations[1]:
         raise ReadingError("A linked, isolated Git worktree is required")
+    if _workspace_binding(root, ref, locations) != expected_workspace:
+        raise ReadingError("Receipt workspace or branch changed before first patch")
     origin = _git(root, "remote", "get-url", "origin").strip().lower()
     if origin not in {
         b"https://github.com/r9327/atlas-holding",
@@ -652,13 +681,13 @@ def apply_first_patch(root: Path, sha: str, task: str, paths: tuple[str, ...],
     checked = _matching_retrieval_receipt(root, sha, task, paths, claimed, provider, lot_paths)
     if not (checked["head_matches"] and checked["worktree_clean"] and checked["scope_resolved"]):
         raise ReadingError("Receipt requires clean exact HEAD and resolved scope")
-    branch = _require_patch_workspace(root, sha)
+    branch = _require_patch_workspace(root, sha, checked["workspace"])
     targets = _patch_targets(root, patch, paths)
     _require_text_patch_targets(root, sha, targets)
     _git(root, "apply", "--check", "--index", "--whitespace=error", "-", stdin=patch)
     # Recheck just before writing. A linked worktree still requires a single
     # writer; no claim is made about tools that bypass this command.
-    if _require_patch_workspace(root, sha) != branch:
+    if _require_patch_workspace(root, sha, checked["workspace"]) != branch:
         raise ReadingError("Dedicated branch changed before first patch")
     _git(root, "apply", "--index", "--whitespace=error", "-", stdin=patch)
     return {

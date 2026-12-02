@@ -47,8 +47,10 @@ ancien contenu ni introduire un cache parallèle. Identifie les contenus
 inchangés, modifiés et absents/non réguliers précédemment. La comparaison
 ne prouve pas le scope, la lecture ou les permissions antérieures ; elle ne
 réutilise aucune preuve et ne permet pas de sauter une lecture obligatoire.
-Le raccord au handoff existant, aux décisions projet et à l'invalidation du
-contexte d'autorisation reste à réaliser. Aucun état de reprise n'est écrit.
+Combiné à `--first-order`, le comparateur renvoie uniquement les différences
+et le nombre de contrats inchangés sans charger leurs textes. Le raccord au
+handoff runtime, aux décisions projet et à l'invalidation des permissions
+reste à réaliser. Aucun état de reprise n'est écrit.
 
 Les lectures Git des contrats sont groupées (`ls-tree`, `cat-file --batch-check`,
 `cat-file --batch`) par ensemble connu, avec taille maximale par document,
@@ -77,8 +79,10 @@ par défaut. Chaque document conserve son objet Git, SHA-256 et taille;
 les sections sont des plages d'octets contiguës, non tronquées (titres
 ATX Markdown hors fences comme étiquettes, pas comme identités de règles).
 La somme des plages reconstruit exactement le texte d'origine. Le SHA-256
-du JSON canonique lie commit, scope, lots, fournisseur, risque et état
-observé. Ce hash n'est pas une signature ni un reçu d'autorisation.
+du JSON canonique v2 lie commit, scope, lots, fournisseur, risque, état
+observé, branche et empreinte locale du worktree (aucun chemin absolu exporté).
+Un reçu v1 ou provenant d'un autre worktree doit être régénéré. Ce hash
+n'est pas une signature ni un reçu d'autorisation.
 La couverture, la lecture par l'agent et le contexte d'autorisation ne
 sont pas vérifiés; préflight runtime NOT_RUN, mutation_authorized false.
 Aucun contrôle existant n'est remplacé, aucun fichier de preuve n'est écrit.

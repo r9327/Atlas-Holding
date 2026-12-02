@@ -142,6 +142,57 @@ class ReadingInventoryTests(unittest.TestCase):
             self.assertEqual(subprocess.check_output(
                 ["git", "-C", str(work), "status", "--porcelain"]), b"M  holding/text.txt\n")
 
+    def test_receipt_is_bound_to_branch_and_worktree_without_exporting_paths(self):
+        path = "holding/engine.py"
+        self.git("config", "core.autocrlf", "false")
+        self.write(path, "def answer():\n    return 41\n")
+        sha = self.commit()
+        self.git("remote", "add", "origin", "https://github.com/r9327/Atlas-Holding.git")
+        with tempfile.TemporaryDirectory() as temp:
+            a, b = Path(temp) / "a", Path(temp) / "b"
+            self.git("worktree", "add", "-b", "fixture-a", str(a), sha)
+            self.git("worktree", "add", "-b", "fixture-b", str(b), sha)
+            def receipt(root):
+                return inventory(root, sha, "localized_fix", (path,), receipt=True)["retrieval_receipt"]
+            original = receipt(a)
+            other = receipt(b)
+            self.assertNotEqual(original["receipt_sha256"], other["receipt_sha256"])
+            self.assertEqual(original["schema_version"], 2)
+            self.assertEqual(original["workspace"]["branch_ref"], "refs/heads/fixture-a")
+            self.assertRegex(original["workspace"]["worktree_sha256"], r"^[0-9a-f]{64}$")
+            self.assertNotIn(str(a), json.dumps(original))
+            diff = (b"diff --git a/holding/engine.py b/holding/engine.py\n"
+                    b"--- a/holding/engine.py\n+++ b/holding/engine.py\n"
+                    b"@@ -1,2 +1,2 @@\n def answer():\n-    return 41\n+    return 42\n")
+            claimed = json.dumps(original).encode("utf-8")
+            with self.assertRaises(ReadingError):
+                ai_reading.apply_first_patch(b, sha, "localized_fix", (path,), claimed, diff)
+            self.assertFalse(subprocess.check_output(["git", "-C", str(b), "status", "--porcelain"]))
+            clone, copied = Path(temp) / "clone", Path(temp) / "copied"
+            subprocess.run(["git", "clone", "--no-hardlinks", str(self.root), str(clone)],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(clone), "remote", "set-url", "origin",
+                            "https://github.com/r9327/Atlas-Holding.git"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(clone), "worktree", "add", "-b", "fixture-a",
+                            str(copied), sha], check=True, capture_output=True)
+            copied_receipt = receipt(copied)
+            self.assertEqual(copied_receipt["workspace"]["branch_ref"], original["workspace"]["branch_ref"])
+            self.assertNotEqual(copied_receipt["workspace"]["worktree_sha256"], original["workspace"]["worktree_sha256"])
+            with self.assertRaises(ReadingError):
+                ai_reading.apply_first_patch(copied, sha, "localized_fix", (path,), claimed, diff)
+            self.assertFalse(subprocess.check_output(["git", "-C", str(copied), "status", "--porcelain"]))
+            subprocess.run(["git", "-C", str(a), "branch", "-m", "fixture-renamed"],
+                           check=True, capture_output=True)
+            with self.assertRaises(ReadingError):
+                ai_reading.apply_first_patch(a, sha, "localized_fix", (path,), claimed, diff)
+            self.assertFalse(subprocess.check_output(["git", "-C", str(a), "status", "--porcelain"]))
+            renewed = receipt(a)
+            self.assertEqual(renewed["workspace"]["worktree_sha256"], original["workspace"]["worktree_sha256"])
+            result = ai_reading.apply_first_patch(a, sha, "localized_fix", (path,),
+                                                  json.dumps(renewed).encode("utf-8"), diff)
+            self.assertEqual(result["branch"], "fixture-renamed")
+            self.assertIn(b"return 42", (a / path).read_bytes())
+
     def test_unknown_and_glob_expand_not_authorize(self):
         for path in ("../outside", "holding/*.py", "new/unknown.py", "holding/new.py", "holding", "a\\b"):
             with self.subTest(path=path):

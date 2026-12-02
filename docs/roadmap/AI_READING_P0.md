@@ -316,3 +316,20 @@ est lu pour le premier ordre de reprise ; le JSON du scénario nominal reste
 sous 3 000 octets. Pas de mesure fournisseur déduite. Contrôle de politique sur
 fixture réussi ; checkout complet, Windows natif et certification au nouveau
 HEAD NOT_RUN. Le raccord de reprise runtime reste distinct. AIR-006 PARTIAL.
+
+
+### AIR-005/006 — reçu local v2 lié à la branche et au worktree
+
+La reproduction sur deux branches au même SHA a montré qu'un reçu pouvait
+être rejoué dans un autre worktree. Le reçu v2 lie maintenant le ref complet
+et l'empreinte des emplacements Git résolus, sans exporter les chemins locaux.
+Le verrou les recontrôle avant mutation. Une autre branche, un autre clone
+ou un changement de worktree impose un nouveau reçu. Les reçus v1 ne sont
+pas transférés ; aucune nouvelle permission ou preuve de lecture n'est donnée.
+
+Douze tests ciblés sur dépôts Git fixtures Linux réussis après correction,
+incluant un clone distinct à branche identique, le renommage de branche et
+l'application après renouvellement. Source de production vérifiée par blob,
+contrôle IA sur fixture réussi. La suite intégrée, le vrai modèle, les essais
+Windows natifs et la certification du nouveau HEAD restent NOT_RUN. Le
+premier ordre reste sans lecture des contrats et sans coût de liaison du reçu.
