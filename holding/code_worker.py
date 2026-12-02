@@ -82,7 +82,10 @@ class LocalCodeWorker:
         if self._last_health is not None and now-self._last_health[0] < 15:
             return self._last_health[1]
         try:
-            ok = self.agent.request('health', {}, cwd=self.health_directory).get('agent_ready') is True
+            health = self.agent.request('health', {}, cwd=self.health_directory)
+            ok = (health.get('agent_ready') is True
+                  and (self.required_contract_paths is None
+                       or health.get('project_contracts_v1') is True))
         except (AgentProcessError, OSError):
             ok = False
         self._last_health = (now, ok)
@@ -273,7 +276,20 @@ class LocalCodeWorker:
         self.git.git.inspect_canonical()
         if self.git.git.inspect(mission.id) != worktree:
             raise CodePlanError('Worktree identity changed during model generation')
-        if set(response) != {'protocol', 'action', 'status', 'plan'}:
+        response_fields = {'protocol', 'action', 'status', 'plan'}
+        if self.required_contract_paths is not None:
+            response_fields.add('project_contracts_ack')
+            context = request['project_contracts']
+            expected_ack = {
+                'commit': context['commit'],
+                'documents': [
+                    {'path': doc['path'], 'sha256': doc['sha256']}
+                    for doc in context['documents']
+                ],
+            }
+            if response.get('project_contracts_ack') != expected_ack:
+                raise CodePlanError('Agent did not acknowledge the exact required project contracts')
+        if set(response) != response_fields:
             raise CodePlanError('Agent response contains unsupported actions')
         plan = response['plan']
         files = self._files(plan, worktree.path)

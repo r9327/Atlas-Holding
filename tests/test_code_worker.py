@@ -45,15 +45,28 @@ class CodeWorkerTests(unittest.TestCase):
         self.store.claim_next(online=False,lease_owner=self.lease.owner)
         self.agent_path=root/'fake_adapter.py'
 
-    def worker(self, plan, *, direct_mutation=False, ready=True):
+    def worker(self, plan, *, direct_mutation=False, ready=True, contract_mode='legacy'):
         self.agent_path.write_text('''import json,sys
 from pathlib import Path
 req=json.load(sys.stdin)
+mode = '''+repr(contract_mode)+'''
 if req['action']=='health':
-    print(json.dumps({'protocol':1,'action':'health','status':'ok','agent_ready':'''+repr(ready)+'''}))
+    result = {'protocol':1,'action':'health','status':'ok','agent_ready':'''+repr(ready)+'''}
+    if mode != 'legacy':
+        result['project_contracts_v1'] = True
 else:
     '''+('Path("UNAUTHORIZED.py").write_text("modified")' if direct_mutation else 'pass')+'''
-    print(json.dumps({'protocol':1,'action':'plan_patch','status':'ok','plan':'''+repr(plan)+'''}))
+    result = {'protocol':1,'action':'plan_patch','status':'ok','plan':'''+repr(plan)+'''}
+    if mode in ('ack', 'wrong_digest'):
+        context = req['payload']['project_contracts']
+        result['project_contracts_ack'] = {
+            'commit': context['commit'],
+            'documents': [{'path': doc['path'], 'sha256': doc['sha256']}
+                          for doc in context['documents']],
+        }
+        if mode == 'wrong_digest':
+            result['project_contracts_ack']['documents'][0]['sha256'] = '0' * 64
+print(json.dumps(result))
 ''')
         worker=LocalProcessAgent(AgentProgram(Path(sys.executable).resolve(),(str(self.agent_path),),timeout_seconds=2),should_stop=lambda:False)
         return LocalCodeWorker(self.actor,worker,health_directory=self.root)
@@ -73,7 +86,7 @@ else:
         (self.canonical / 'instructions.md').write_bytes(raw)
         git(self.canonical, 'add', 'instructions.md')
         git(self.canonical, 'commit', '-m', 'fixture contract')
-        worker = self.worker(self.plan('instructions.md'))
+        worker = self.worker(self.plan('instructions.md'), contract_mode='ack')
         worker.required_contract_paths = ('instructions.md',)
         original = worker.agent.request
         calls = []
@@ -94,7 +107,7 @@ else:
                          git(self.canonical, 'rev-parse', 'HEAD'))
 
     def test_missing_configured_contract_blocks_before_generation(self):
-        worker = self.worker(self.plan())
+        worker = self.worker(self.plan(), contract_mode='ack')
         worker.required_contract_paths = ('missing.md',)
         original = worker.agent.request
         calls = []
@@ -106,6 +119,31 @@ else:
             worker(Mission('job', REPO))
         self.assertEqual(calls, ['health'])
         self.assertFalse((self.root / 'trees' / 'job' / 'src' / 'feature.py').exists())
+
+    def test_configured_contract_rejects_legacy_adapter_before_generation(self):
+        worker = self.worker(self.plan())
+        worker.required_contract_paths = ('README.md',)
+        self.assertFalse(worker.ready())
+        with self.assertRaisesRegex(RuntimeError, 'Agent health check failed'):
+            worker(Mission('job', REPO))
+        self.assertFalse((self.root / 'trees' / 'job').exists())
+
+    def test_configured_contract_requires_exact_ack_before_patch(self):
+        for mode in ('no_ack', 'wrong_digest', 'ack'):
+            with self.subTest(mode=mode):
+                worker = self.worker(self.plan(), contract_mode=mode)
+                worker.required_contract_paths = ('README.md',)
+                work = self.root / 'trees' / 'job'
+                if mode != 'ack':
+                    with self.assertRaisesRegex(CodePlanError, 'acknowledge the exact'):
+                        worker(Mission('job', REPO))
+                    self.assertEqual(git(work, 'rev-parse', 'HEAD'),
+                                     git(self.canonical, 'rev-parse', 'HEAD'))
+                    self.assertFalse((work / 'src' / 'feature.py').exists())
+                else:
+                    sha = worker(Mission('job', REPO))
+                    self.assertEqual(sha, git(work, 'rev-parse', 'HEAD'))
+                    self.assertTrue((work / 'src' / 'feature.py').is_file())
 
     def test_real_local_agent_creates_exact_git_commit_not_done(self):
         worker=self.worker(self.plan())

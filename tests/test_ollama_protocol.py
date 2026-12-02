@@ -94,11 +94,13 @@ class OllamaTests(unittest.TestCase):
     def test_real_loopback_health_check(self):
         result = op.dispatch(CONFIG, {'protocol': 1, 'action': 'health', 'payload': {}}, self.root)
         self.assertEqual(result['agent_ready'], True)
+        self.assertIs(result['project_contracts_v1'], True)
 
     def test_real_loopback_chat_returns_valid_patch(self):
         result = op.dispatch(CONFIG, {'protocol': 1, 'action': 'plan_patch',
                                       'payload': self.payload()}, self.root)
         self.assertEqual(result['plan'], PLAN)
+        self.assertNotIn('project_contracts_ack', result)
         request = Stub.recorded[-1]
         self.assertEqual(request['model'], MODEL)
         self.assertFalse(request['stream'])
@@ -125,8 +127,13 @@ class OllamaTests(unittest.TestCase):
             (self.root / 'src' / f'source{index}.py').write_text('x' * 12000)
         payload = self.payload()
         payload['project_contracts'] = self.contract_context(content)
-        op.dispatch(CONFIG, {'protocol': 1, 'action': 'plan_patch', 'payload': payload},
-                    self.root)
+        result = op.dispatch(
+            CONFIG, {'protocol': 1, 'action': 'plan_patch', 'payload': payload}, self.root)
+        self.assertEqual(result['project_contracts_ack'], {
+            'commit': payload['base_sha'],
+            'documents': [{'path': 'AGENTS.md',
+                           'sha256': hashlib.sha256(content.encode('utf-8')).hexdigest()}],
+        })
         request = Stub.recorded[-1]
         context = json.loads(request['messages'][1]['content'])
         self.assertEqual(context['project_contracts']['documents'][0]['content'], content)

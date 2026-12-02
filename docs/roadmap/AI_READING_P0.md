@@ -115,3 +115,23 @@ l'identité/digest hors Git et qualifier le parcours réel. Vérifier les
 pins d'installation du script Ollama (#9). Ensuite effectuer la recette
 A/B et la certification exacte-SHA unique du candidat complet.
 Garder Draft : pas de fusion ni de PASS implicite.
+
+### Compatibilité du transport AIR-005 (reprise Dot)
+
+Pour un scope explicite, le superviseur exige le signal de capacité
+`project_contracts_v1` avant tout appel `plan_patch`. Il vérifie ensuite
+que l'adaptateur a soumis le SHA et la liste ordonnée de chemins/digests
+attendus avant d'appliquer le patch. Un ancien adaptateur, un accusé absent
+ou un digest inattendu bloquent le patch. Sans scope configuré, le
+comportement historique est inchangé et reste hors qualification.
+L'accusé atteste uniquement le transport par l'adaptateur épinglé, pas
+la lecture effective, le budget de tokens du modèle ni un PASS.
+Préflight propriétaire, profil exhaustif et pins de livraison restent
+à qualifier; ne pas autoriser de repli silencieux.
+
+La comparaison locale des branches #67 et #65 (`97b7e67`) confirme un
+conflit d'intégration dans `holding/service.py`. Ne pas importer la branche
+#65 dans ce lot indépendant; résoudre le raccord lors de l'intégration
+des propriétaires. La vérification A/B incluant Codex/Work n'a pas été
+lancée lors de cette reprise; Windows natif et inférence Ollama réelle
+restent distincts des tests sur doubles.

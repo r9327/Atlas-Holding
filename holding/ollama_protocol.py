@@ -484,9 +484,23 @@ def dispatch(config: dict, request: dict, root: Path) -> dict:
         raise AdapterError('Unknown agent action')
     _installed_model(config)
     if action == 'health':
-        return {'protocol': 1, 'action': 'health', 'status': 'ok', 'agent_ready': True}
-    return {'protocol': 1, 'action': 'plan_patch', 'status': 'ok',
-            'plan': _plan(config, request['payload'], root)}
+        return {'protocol': 1, 'action': 'health', 'status': 'ok',
+                'agent_ready': True, 'project_contracts_v1': True}
+    payload = request['payload']
+    plan = _plan(config, payload, root)
+    response = {'protocol': 1, 'action': 'plan_patch', 'status': 'ok', 'plan': plan}
+    if 'project_contracts' in payload:
+        # The adapter validated and submitted this exact context. This is
+        # transport acknowledgement, not evidence that the model followed it.
+        context = payload['project_contracts']
+        response['project_contracts_ack'] = {
+            'commit': context['commit'],
+            'documents': [
+                {'path': doc['path'], 'sha256': doc['sha256']}
+                for doc in context['documents']
+            ],
+        }
+    return response
 
 
 def main(args: list[str]) -> int:
