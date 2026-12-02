@@ -10,7 +10,7 @@
 
 | Propriétaire | Rôle | Dépendances et sortie |
 |---|---|---|
-| HUB / #64 | Identité, cycle de mission, services, protocole, serveur et UI distante | Lots HUB-01…08 ci-dessous ; réutilisation #20, #3, #11 et R&D existante |
+| [#65](https://github.com/r9327/Atlas-Holding/pull/65) / #64 | Identité, cycle de mission, services, protocole, serveur et UI distante | Lots HUB-01…08 ci-dessous ; réutilisation #20, #3, #11 et R&D existante |
 | [#63](https://github.com/r9327/Atlas-Holding/pull/63) / #62 | Performance, qualité IA, contexte, ressources, mesures, prévention des régressions | Baselines et garde-fous dès le socle ; résultats A/B après stabilisation ; 47 IDs préservés |
 | [#60](https://github.com/r9327/Atlas-Holding/pull/60) | Évaluation/adaptation des outils OSS | Préflight OS-L01 puis lots indépendants, seuls les outils justifiés sont adoptés ; pas de blocage global par les 21 candidats |
 | [#61](https://github.com/r9327/Atlas-Holding/pull/61) | llmfit facultatif, aide au choix de modèles par worker/service | Inventaire local, sélection et benchmarks canoniques ; intégration setup #9 si retenu |
@@ -38,34 +38,7 @@ Sortie : deux projets isolés dont un hors Git, migration vérifiée, une missio
 
 Sortie : mission multi-lots rejouable, arrêt justifié et reprise vérifiée ; aucune réussite auto-déclarée.
 
-#### HUB-04 — Serveur externe et API durable (P0 ; dépend HUB-01/02)
-
-- [ ] HUB-04a : contrat API/worker versionné, authentification utilisateur et identité worker distincte ; autorisations serveur à chaque ressource, révocation, TLS, sessions sécurisées, protection CSRF si cookies, rate limits, validation des paramètres ; secrets hors prompts/Git/logs. Pas d'API shell générale.
-- [ ] HUB-04b : ordres acceptés persistants, clé idempotente, affectation/claim atomiques, lease avec expiration et fencing/version ; rejet d'un worker périmé, réconciliation des effets externes déjà commis avant retry, prévention des doubles mutations. Une seule autorité sur l'état ; aucune promesse exactement-une-fois pour un effet externe non transactionnel.
-- [ ] HUB-04c : stockage borné des messages, événements et artefacts par projet, permissions, quotas, rétention, sauvegarde/restauration testée et migrations compatibles ; suivi/annulation asynchrones. Redémarrage VPS sans perte d'ordre. Pas de secret dans les backups ou traces exportées.
-- [ ] HUB-04d : déploiement reproductible sur petit VPS sans GPU ni LLM lourd obligatoire, healthcheck, maintenance, observabilité et budget d'hébergement à autoriser séparément. Choix de stack/hébergeur fondé sur exigences et mesures ; pas de microservices, Redis ou cluster imposé.
-
-Sortie : API authentifiée, ordre durable, deux workers concurrents/lease expirée et restauration testés, aucune dépense implicite.
-
-#### HUB-05 — Worker local distant (P0 ; contrat HUB-04 stabilisé)
-
-- [ ] HUB-05a : connexion sortante authentifiée au serveur (aucun port entrant sur le PC), appairage explicite, identité révocable, heartbeat, version et capabilities ; un worker déconnecté n'est jamais affiché comme disponible. Ordres en attente si PC éteint ; réveil facultatif sous autorisation et matériel compatible.
-- [ ] HUB-05b : exécuter les tâches typées dans les worktrees/espaces autorisés, politique d'exécution existante, ressources et secrets minimaux ; checkpoint/local journal et fencing avant mutation ; aucune autorité déduite d'un prompt.
-- [ ] HUB-05c : crash moteur/Ollama, redémarrage Windows, réseau instable, expiration lease au milieu d'une opération et reprise après réconciliation ; préserver le mode local sans serveur après provisioning, conflits offline explicitement traités.
-- [ ] HUB-05d : limites CPU/RAM/VRAM/disque, annulation et arrêt des descendants, version de protocole et mise à jour/rollback sûrs ; installation intégrée par #9, pas de second setup.
-
-Sortie : vrai worker Windows connecté, ordre reçu/exécuté avec reprise démontrée ; serveur et PC indisponibles traités séparément.
-
-#### HUB-03 — Interface web/mobile (P0 ; contrat HUB-04 figé ; parallèle à HUB-05)
-
-- [ ] HUB-03a : web responsive installable si PWA supportée, authentification et navigation projets/services, chat/ordres/roadmaps, pièces jointes bornées, vue des résultats et décisions. Ne pas dépendre d'un fil ChatGPT.
-- [ ] HUB-03b : lecture de l'état serveur, suivi incrémental/paginé, statuts en attente/en cours/bloqué/vérifié, reconnexion avec curseur, reprise de consultation, pause/reprise/stop réellement exécutés ; pas de faux pourcentage ni succès optimiste.
-- [ ] HUB-03c : écran verrouillé, onglet fermé, téléphone hors réseau : ordre déjà accepté continue côté worker ; retour sur le même état, notification de fin ou décision nécessaire si canal autorisé et supporté. Pas de promesse de push iOS non vérifié.
-- [ ] HUB-03d : contrôles d'accès par projet, affichage de la provenance des preuves, téléchargement sûr des livrables, clavier/accessibilité et réseau lent ; maintenir Control Center local et ses protections.
-
-Sortie : vrai iPhone utilisable pour envoyer un ordre, verrouiller l'écran et récupérer le résultat sans garder le navigateur actif.
-
-#### HUB-06 — Routage intelligent IA/outils/ressources (P0 ; fondations HUB-01/02 ; raccordement HUB-05)
+#### HUB-06 — Routage intelligent IA/outils/ressources (étapes 2–5 ; fondations HUB-01/02 ; qualification locale avant raccordement HUB-05 à l'étape 6)
 
 - [ ] HUB-06a : réutiliser `model_selection.py`, inventaire, tool registry et politiques MCP. Sélection automatique par tâche/service/capacité, qualité mesurée, modèle et worker disponibles, budget contexte, RAM/VRAM et coût ; GPU local prioritaire, cloud optionnel et budget payé 0 € par défaut.
 - [ ] HUB-06b : planification équitable multi-projets, priorités et quotas, file bornée, un modèle lourd à la fois si nécessaire, parallélisme indépendant selon ressources et droits ; changement de modèle à checkpoint sûr. #61 fournit un avis matériel facultatif, non un second sélecteur.
@@ -74,7 +47,7 @@ Sortie : vrai iPhone utilisable pour envoyer un ordre, verrouiller l'écran et r
 
 Sortie : choix automatique prouvé, au moins deux missions de types différents, arbitrage de contention et fallback explicite sans coût implicite.
 
-#### HUB-07 — Services extensibles (P1 ; dépend HUB-01/02 ; qualification avec HUB-06)
+#### HUB-07 — Services extensibles (étapes 2–5 ; dépend HUB-01/02 ; qualification locale avec HUB-06)
 
 - [ ] HUB-07a : contrat d'adaptateur de service, paramètres validés, inputs/outputs typés, permissions, préflight, critères de preuve, annulation et reprise ; catalogue existant, aucun framework ou moteur d'agents parallèle.
 - [ ] HUB-07b : développement générique sur dépôts autorisés, Git et tests adaptés au dépôt, profil Atlas spécialisé Doctor/Graphify ; validation sur dépôt non Atlas, projet multi-dépôts sans fusion implicite.
@@ -83,6 +56,33 @@ Sortie : choix automatique prouvé, au moins deux missions de types différents,
 - [ ] HUB-07e : extension future (nouveau langage, outil, modèle, domaine) via contrats/registry sans modifier le cycle métier ; essai d'un nouveau service isolé et contrôles négatifs de permissions.
 
 Sortie : au moins un service code hors Atlas et un service hors Git réellement vérifiés ; les autres services sont qualifiés individuellement, jamais annoncés universellement disponibles sans preuve.
+
+#### HUB-04 — Serveur externe et API durable (étape 6 ; après fondations HUB-01/02 et stabilisation locale HUB-06/07 ; contrats techniques préparables avant)
+
+- [ ] HUB-04a : contrat API/worker versionné, authentification utilisateur et identité worker distincte ; autorisations serveur à chaque ressource, révocation, TLS, sessions sécurisées, protection CSRF si cookies, rate limits, validation des paramètres ; secrets hors prompts/Git/logs. Pas d'API shell générale.
+- [ ] HUB-04b : ordres acceptés persistants, clé idempotente, affectation/claim atomiques, lease avec expiration et fencing/version ; rejet d'un worker périmé, réconciliation des effets externes déjà commis avant retry, prévention des doubles mutations. Une seule autorité sur l'état ; aucune promesse exactement-une-fois pour un effet externe non transactionnel.
+- [ ] HUB-04c : stockage borné des messages, événements et artefacts par projet, permissions, quotas, rétention, sauvegarde/restauration testée et migrations compatibles ; suivi/annulation asynchrones. Redémarrage VPS sans perte d'ordre. Pas de secret dans les backups ou traces exportées.
+- [ ] HUB-04d : déploiement reproductible sur petit VPS sans GPU ni LLM lourd obligatoire, healthcheck, maintenance, observabilité et budget d'hébergement à autoriser séparément. Choix de stack/hébergeur fondé sur exigences et mesures ; pas de microservices, Redis ou cluster imposé.
+
+Sortie : API authentifiée, ordre durable, deux workers concurrents/lease expirée et restauration testés, aucune dépense implicite.
+
+#### HUB-05 — Worker local distant (étape 6 ; contrat HUB-04 stabilisé ; raccordement HUB-06/07)
+
+- [ ] HUB-05a : connexion sortante authentifiée au serveur (aucun port entrant sur le PC), appairage explicite, identité révocable, heartbeat, version et capabilities ; un worker déconnecté n'est jamais affiché comme disponible. Ordres en attente si PC éteint ; réveil facultatif sous autorisation et matériel compatible.
+- [ ] HUB-05b : exécuter les tâches typées dans les worktrees/espaces autorisés, politique d'exécution existante, ressources et secrets minimaux ; checkpoint/local journal et fencing avant mutation ; aucune autorité déduite d'un prompt.
+- [ ] HUB-05c : crash moteur/Ollama, redémarrage Windows, réseau instable, expiration lease au milieu d'une opération et reprise après réconciliation ; préserver le mode local sans serveur après provisioning, conflits offline explicitement traités.
+- [ ] HUB-05d : limites CPU/RAM/VRAM/disque, annulation et arrêt des descendants, version de protocole et mise à jour/rollback sûrs ; installation intégrée par #9, pas de second setup.
+
+Sortie : vrai worker Windows connecté, ordre reçu/exécuté avec reprise démontrée ; serveur et PC indisponibles traités séparément.
+
+#### HUB-03 — Interface web/mobile et adaptation Windows (étape 8 ; après gate fonctionnel des étapes 1–7 ; contrats HUB-04/05/06/07 stabilisés)
+
+- [ ] HUB-03a : web responsive installable si PWA supportée, authentification et navigation projets/services, chat/ordres/roadmaps, pièces jointes bornées, vue des résultats et décisions. Ne pas dépendre d'un fil ChatGPT.
+- [ ] HUB-03b : lecture de l'état serveur, suivi incrémental/paginé, statuts en attente/en cours/bloqué/vérifié, reconnexion avec curseur, reprise de consultation, pause/reprise/stop réellement exécutés ; pas de faux pourcentage ni succès optimiste.
+- [ ] HUB-03c : écran verrouillé, onglet fermé, téléphone hors réseau : ordre déjà accepté continue côté worker ; retour sur le même état, notification de fin ou décision nécessaire si canal autorisé et supporté. Pas de promesse de push iOS non vérifié.
+- [ ] HUB-03d : contrôles d'accès par projet, affichage de la provenance des preuves, téléchargement sûr des livrables, clavier/accessibilité et réseau lent ; maintenir Control Center local et ses protections.
+
+Sortie : vrai iPhone utilisable pour envoyer un ordre, verrouiller l'écran et récupérer le résultat sans garder le navigateur actif.
 
 #### HUB-08 — Recette intégrée et livraison (P0 avant release ; dépend HUB-01…07)
 
@@ -113,7 +113,26 @@ Le tableau associe les responsabilités, non des états DONE. Chaque F-ID garde 
 
 ### Ordre de réalisation
 
-HUB-01 → HUB-02 → HUB-04 (contrat) → HUB-05 et HUB-03 en parallèle si indépendants → première recette distante ; HUB-06 et premiers services HUB-07 avancent après stabilisation de leurs contrats et se raccordent avant HUB-08. #63 (baselines/garde-fous), OS-L01 et #61 (si utile) peuvent progresser en parallèle sur owners distincts. Aucune dépendance artificielle à l'adoption de tous les OSS. La distribution #9 se compose avec la version réellement livrée, après les preuves nécessaires ; un choix éventuel de V1 locale avant la version universelle reste distinct et non autorisé par cette roadmap.
+**Ordre directeur validé par le porteur du projet le 02/12/2026 : capacités et intelligence avant présentation.** Cette section gouverne l'ordre des PR ouvertes et leurs lots, même si leurs numéros ou leur date de création diffèrent. Ne pas développer l'interface utilisateur complète tant que le moteur et ses capacités ne sont pas stabilisés et vérifiés.
+
+| Étape | PR / lots propriétaires | Travail et condition de passage |
+|---|---|---|
+| 1 | #65 — HUB-01 | Noyau universel, identités, isolation, migration et contrats communs. |
+| 2 | #65 — HUB-02, fondations HUB-06/07 | Autonomie réelle, orchestration, persistance, reprise, intelligence et contrats de capacités ; essais ciblés sans UI complète. |
+| 3 | #60 + #65 — HUB-07 | Évaluer les OSS et intégrer les outils/services justifiés au moteur existant ; qualification des services code et hors Git. |
+| 4 | #61 + #65 — HUB-06 | Sélection automatique IA par tâche/service et ressources, benchmarks réels ; llmfit facultatif, jamais autoritaire. |
+| 5 | #63 + #65 — HUB-02/06/07 | Optimiser qualité, contexte, tokens, ressources et fiabilité sur baselines mesurées ; valider les 47 exigences applicables. |
+| 6 | #65 — HUB-04 puis HUB-05 | Serveur VPS, protocole sécurisé, ordres persistants, worker distant et raccordement des services/routage déjà éprouvés localement. |
+| 7 | #65 + #60/#61/#63 selon leurs owners | Gate fonctionnel avant UI : parcours sans UI complète, missions code/hors Git, sélection IA, sécurité, permissions, panne/reprise, transport et budgets éprouvés ; corriger les blocages pertinents. |
+| 8 | #65 — HUB-03 | Interface web/mobile et adaptation du Control Center Windows existant aux capacités et contrats stabilisés ; aucune logique métier dupliquée. |
+| 9 | #65 — HUB-08, preuves #63 | Recette intégrée mobile/VPS/Windows, vrais modèles et outils, pannes, sécurité, performances et clôture ; preuves exact-SHA. |
+| 10 | #9 — REL-U01…05 | Composition finale, installation automatique, packaging, recette Windows et distribution ; dernière PR de livraison, aucun contournement Doctor. |
+
+**Ordre de pilotage des PR : #65 (socle et intelligence) → #60 (outils/services) → #61 (sélection IA) → #63 (optimisations) → #65 (transport, validation moteur, interface et recette) → #9 (distribution).** #65 reste propriétaire de ses lots ; cette séquence ne demande pas de fusionner la même PR deux fois. Les fondations ou contrats nécessaires à d'autres branches peuvent être intégrés par une sous-PR cohérente, certifiée et reliée à #65, puis les branches réconciliées sans duplication. Ne jamais créer une dépendance circulaire de fusion, ni considérer une PR Draft comme une dépendance livrée. L'ordre de fusion effectif suit le DAG des dépendances réelles et les gates exact-SHA ; #9 reste dernière.
+
+Parallélisme intelligent : baselines et garde-fous #63 dès le socle, préflight OS-L01 et étude #61 dès que leurs entrées sont disponibles, lots indépendants sur fichiers/worktrees distincts. Les optimisations et tests accompagnent chaque étape ; les étapes 3–5 ne sont pas une attente artificielle de tous les 21 OSS ni de l'adoption de llmfit. Les contrats et clients CLI/API, projections existantes et écrans strictement techniques nécessaires aux tests sont autorisés avant l'étape 8 ; pas de design complet, PWA finale ou refonte Windows prématurée. Aucun blocage artificiel des travaux indépendants ni de diagnostic Doctor #9, mais l'assemblage et la publication finale restent en dernier. Un choix éventuel de V1 locale avant la version universelle reste distinct et non autorisé par cette roadmap.
+
+Gates : chaque lot conserve ses critères, preuves, sécurité et propriétaires. PR Draft pendant développement ; tests ciblés au fil des travaux, certification finale du candidat complet à son SHA, jamais de PASS transféré. Ne pas supprimer un lot, une exigence ni un gate pour respecter l'ordre.
 
 ## V0 — historique et exigences de base conservées
 
