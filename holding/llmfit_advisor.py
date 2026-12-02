@@ -151,6 +151,8 @@ def run_advisor(pin: PinnedLocalPlugin, *, worker_id: str, cwd: Path,
             or type(pin) is not PinnedLocalPlugin or pin.name != "llmfit"
             or pin.declared_version != VERSION
             or not isinstance(cwd, Path) or not cwd.is_absolute() or not cwd.is_dir()
+            or type(minimum_context) is not int or not 1024 <= minimum_context <= 131072
+            or type(disk_free_bytes) is not int or disk_free_bytes < 0
             or not callable(isolation_check)):
         raise AdvisorError("Trusted pinned advisor configuration required")
     try:
@@ -166,7 +168,8 @@ def run_advisor(pin: PinnedLocalPlugin, *, worker_id: str, cwd: Path,
                               "recommend", "--codes", "--use-case", "coding", "--limit", "5"),
                              cwd=cwd, environment=env, timeout_seconds=30,
                              stdout_limit=MAX_REPORT_BYTES, stderr_limit=8192)
-        if result.returncode != 0 or inspect_pinned_plugin(pin).binary_state != "BINARY_VERIFIED":
+        if (result.returncode != 0 or isolation_check() is not True
+                or inspect_pinned_plugin(pin).binary_state != "BINARY_VERIFIED"):
             raise AdvisorError("Advisor execution failed or binary changed")
         now = int(time.time())
         return parse_advice(result.stdout, worker_id=worker_id, expected_worker_id=worker_id,

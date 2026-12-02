@@ -161,6 +161,27 @@ class InventoryCliTests(unittest.TestCase):
                                      disk_free_bytes=10**10,isolation_check=lambda:True)
                 self.assertEqual(result.status,"ADVISOR_UNAVAILABLE")
                 runner.assert_not_called()
+                path.write_bytes(b"fixture")
+                from holding.bounded_process import ProcessResult
+                runner.return_value = ProcessResult(0,json.dumps({
+                    "system":{"total_ram_gb":32,"available_ram_gb":24,"cpu_cores":8},
+                    "models":[{"name":"Qwen/Example","best_quant":"Q4_K_M",
+                              "fit_level":"good","effective_context_length":16384,
+                              "disk_size_gb":5,"score":80,"memory_required_gb":6,
+                              "memory_available_gb":8,"verify_command":"untrusted"}]}).encode(),
+                    b"secret stderr")
+                with patch.dict("os.environ",{"GITHUB_TOKEN":"sensitive","HF_TOKEN":"sensitive"}):
+                    report = run_advisor(pin,worker_id="pc-one",cwd=root,minimum_context=8192,
+                                         disk_free_bytes=10**10,isolation_check=lambda:True)
+                self.assertEqual(report.status,"ADVISORY_ONLY")
+                self.assertFalse(report.can_select or report.can_provision)
+                argv = runner.call_args.args[0]
+                self.assertEqual(argv,(str(path),"--no-dashboard","--json","recommend",
+                                       "--codes","--use-case","coding","--limit","5"))
+                self.assertNotIn("GITHUB_TOKEN",runner.call_args.kwargs["environment"])
+                self.assertNotIn("HF_TOKEN",runner.call_args.kwargs["environment"])
+                self.assertNotIn("secret",repr(report))
+                self.assertNotIn("untrusted",repr(report))
 
     def test_online_without_plan_rejected_before_probe(self):
         with patch("holding.inventory_cli.scan") as detector:
