@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 from typing import Any
 
@@ -43,15 +44,42 @@ def _key(source: str, fmt: str, id_field: str, table_index: int) -> str:
                              separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _dirs(root: Path) -> tuple[Path, Path]:
+def _dirs(root: Path, *, create: bool = True) -> tuple[Path, Path]:
     if not isinstance(root, Path) or root.is_symlink():
         raise DocumentCacheError("unsafe cache root")
     entries, objects = root / "entries", root / "objects"
     for directory in (root, entries, objects):
         if directory.is_symlink():
             raise DocumentCacheError("unsafe cache directory")
-        directory.mkdir(parents=True, exist_ok=True)
+        if create:
+            directory.mkdir(parents=True, exist_ok=True)
+        elif directory.exists() and not directory.is_dir():
+            raise DocumentCacheError("unsafe cache directory")
     return entries, objects
+
+
+def _bounded_read(path: Path, limit: int) -> bytes:
+    """Do not allocate beyond the declared cache budget, even on file growth."""
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not 1 <= info.st_size <= limit):
+        raise DocumentCacheError("unsafe or oversized cache file")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) != info.st_size or len(raw) > limit:
+        raise DocumentCacheError("cache file changed during bounded read")
+    return raw
+
+
+def _entry_limit_reached(entries: Path, limit: int) -> bool:
+    # No list of all filenames and no full scan when the quota is reached.
+    count = 0
+    for _ in entries.glob("*.json"):
+        count += 1
+        if count >= limit:
+            return True
+    return False
 
 
 def _atomic_bytes(path: Path, content: bytes) -> None:
@@ -74,7 +102,7 @@ def store_batch(root: Path, batch: DocumentBatch, *, format: str,
                 max_entries: int = 2048) -> str:
     if not isinstance(batch, DocumentBatch):
         raise DocumentCacheError("expected DocumentBatch")
-    if not 1 <= max_entries <= 20_000:
+    if type(max_entries) is not int or not 1 <= max_entries <= 20_000:
         raise DocumentCacheError("invalid cache entry limit")
     _source(batch.source)
     _timestamp(batch.collected_at)
@@ -85,22 +113,29 @@ def store_batch(root: Path, batch: DocumentBatch, *, format: str,
     digest = sha256(wire).hexdigest()
     entries, objects = _dirs(root)
     pointer = entries / (key + ".json")
-    if not pointer.exists() and len(list(entries.glob("*.json"))) >= max_entries:
+    if pointer.is_symlink():
+        raise DocumentCacheError("unsafe cache pointer")
+    if not pointer.exists() and _entry_limit_reached(entries, max_entries):
         raise DocumentCacheError("cache entry count exceeded")
     blob = objects / (digest + ".json")
     if blob.is_symlink():
         raise DocumentCacheError("unsafe cached blob")
     if not blob.exists():
         _atomic_bytes(blob, wire)
-    elif blob.stat().st_size > _MAX_WIRE or sha256(blob.read_bytes()).hexdigest() != digest:
+    elif sha256(_bounded_read(blob, _MAX_WIRE)).hexdigest() != digest:
         raise DocumentCacheError("existing cache blob was corrupted")
     metadata = {
         "schema": _SCHEMA, "source": batch.source, "format": format,
         "id_field": id_field, "table_index": table_index,
         "wire_sha256": digest,
     }
-    _atomic_bytes(pointer, json.dumps(metadata, sort_keys=True,
-                                     separators=(",", ":")).encode("utf-8"))
+    encoded = json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    # Identical replay already verified the content-addressed blob. Preserve
+    # pointer bytes and mtime; avoid temporary file, fsync and rename.
+    if len(encoded) > _MAX_METADATA:
+        raise DocumentCacheError("cache metadata exceeds budget")
+    if not pointer.exists() or _bounded_read(pointer, _MAX_METADATA) != encoded:
+        _atomic_bytes(pointer, encoded)
     return digest
 
 
@@ -109,14 +144,14 @@ def load_cached_batch(root: Path, *, source: str, format: str,
                       ) -> CachedBatch | None:
     _source(source)
     key = _key(source, format, id_field, table_index)
-    entries, objects = _dirs(root)
+    entries, objects = _dirs(root, create=False)
     pointer = entries / (key + ".json")
+    if pointer.is_symlink():
+        raise DocumentCacheError("unsafe cache pointer")
     if not pointer.exists():
         return None
-    if pointer.is_symlink() or pointer.stat().st_size > _MAX_METADATA:
-        raise DocumentCacheError("unsafe cache pointer")
     try:
-        metadata = json.loads(pointer.read_text(encoding="utf-8"))
+        metadata = json.loads(_bounded_read(pointer, _MAX_METADATA).decode("utf-8"))
         expected_fields = {"schema", "source", "format", "id_field", "table_index", "wire_sha256"}
         if (not isinstance(metadata, dict) or set(metadata) != expected_fields
             or metadata["schema"] != _SCHEMA or metadata["source"] != source
@@ -129,9 +164,7 @@ def load_cached_batch(root: Path, *, source: str, format: str,
         ):
             raise DocumentCacheError("invalid cache blob hash")
         blob = objects / (wire_sha + ".json")
-        if blob.is_symlink() or blob.stat().st_size > _MAX_WIRE:
-            raise DocumentCacheError("unsafe cache blob")
-        wire = blob.read_bytes()
+        wire = _bounded_read(blob, _MAX_WIRE)
         if sha256(wire).hexdigest() != wire_sha:
             raise DocumentCacheError("cached blob integrity failure")
         document = json.loads(wire.decode("utf-8"))

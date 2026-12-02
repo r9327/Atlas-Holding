@@ -33,6 +33,39 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(replay.batch.source_sha256, original.source_sha256)
         self.assertEqual(replay.batch.records, original.records)
 
+    def test_identical_replay_avoids_atomic_writes_but_checks_blob(self):
+        from unittest.mock import patch
+        from holding import document_cache as cache
+        original = batch()
+        with patch.object(cache, "_atomic_bytes", wraps=cache._atomic_bytes) as writes:
+            digest = store_batch(self.root, original, format="json")
+            self.assertEqual(writes.call_count, 2)
+            pointer = next((self.root / "entries").glob("*.json"))
+            stamp = pointer.stat().st_mtime_ns
+            writes.reset_mock()
+            for _ in range(10):
+                self.assertEqual(store_batch(self.root, original, format="json"), digest)
+            self.assertEqual(writes.call_count, 0)
+            self.assertEqual(pointer.stat().st_mtime_ns, stamp)
+            (self.root / "objects" / (digest + ".json")).write_bytes(b"tampered")
+            with self.assertRaises(DocumentCacheError):
+                store_batch(self.root, original, format="json")
+            self.assertEqual(writes.call_count, 0)
+
+    def test_read_only_cache_miss_does_not_create_folders(self):
+        self.assertIsNone(load_cached_batch(self.root, source=SOURCE, format="json"))
+        self.assertFalse(self.root.exists())
+
+    def test_oversized_cache_pointer_fails_before_read(self):
+        from holding import document_cache as cache
+        from unittest.mock import patch
+        store_batch(self.root, batch(), format="json")
+        pointer = next((self.root / "entries").glob("*.json"))
+        pointer.write_bytes(b"x" * (cache._MAX_METADATA + 1))
+        with patch.object(Path, "open", side_effect=AssertionError("Must not open oversized pointer")):
+            with self.assertRaises(DocumentCacheError):
+                load_cached_batch(self.root, source=SOURCE, format="json")
+
     def test_cache_key_preserves_format_and_identifiers(self):
         csv = ingest_csv_records(b"id,kind\n001,quest\n", source=SOURCE, collected_at=STAMP)
         store_batch(self.root, csv, format="csv")

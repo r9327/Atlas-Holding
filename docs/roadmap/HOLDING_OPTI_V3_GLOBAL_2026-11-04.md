@@ -162,6 +162,22 @@ Mesurer les répétitions d'analyses, relances manuelles, contexte injecté, app
 - **#61 llmfit** : advisor optionnel SPEC_ONLY ; sélection finale = `holding/model_selection.py`, benchmark réel et consentement utilisateur.
 - **Atlas #367** : optimiser Atlas dans son dépôt, pas le déplacer dans Holding ; réutiliser son protocole Doctor sans le dupliquer.
 
+## Implémentation partielle — HOPT-027/044, cache documentaire
+
+Le propriétaire `holding/document_cache.py` conserve les mêmes clés,
+formats et vérifications SHA-256. Un replay identique ne réécrit plus
+le pointeur (fichier temporaire, fsync, rename évités), un miss en lecture
+ne crée plus de répertoire, et les lectures de pointeur/blob sont
+bornées à la limite + 1. Le comptage du quota s'arrête dès la limite,
+sans matérialiser tous les noms. Test A/B déterministe : 2 écritures
+au premier store ; 10 replays identiques faisaient 10 écritures de
+pointeur par la logique précédente, la nouvelle assertion exige 0
+tout en rejetant le blob corrompu. Ce comptage n'est pas une mesure
+native de latence/RAM/IO ni une preuve de quota disque global :
+collecte d'objets orphelins et concurrence interprocessus restent à
+traiter séparément. Tests ajoutés, statut PARTIAL, aucun gain temporel
+chiffré sans exécution.
+
 ## Suivi
 
 Chaque HOPT-001…047 doit passer à `VERIFIED`, `IMPLEMENTED`, `BLOCKED` ou `NOT_APPLICABLE` avec propriétaire, test, preuve, SHA, éventuel A/B, et statut Windows. Aucune ligne fermée avec seulement une promesse. **Aucun code/runtime/benchmark n'a été modifié ou exécuté lors de l'écriture de ce dossier.**
